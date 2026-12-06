@@ -599,6 +599,7 @@ fn details_spec(d: Density) -> Arc<DetailsSpec> {
     let row = |id: &str, label: &str, value: f32, modified: bool, source| {
         let id_owned = id.to_string();
         RowSpec {
+            wide: false,
             id: id.to_string(),
             label: label.to_string(),
             doc: Some(format!("The {label} of the surface.")),

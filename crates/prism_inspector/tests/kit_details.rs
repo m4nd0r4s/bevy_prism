@@ -36,6 +36,7 @@ fn field_spec() -> NumberSpec {
 /// A row builder for the panel: one number field.
 fn row_spec(id: &str, label: &str, value: f32, modified: bool) -> RowSpec {
     RowSpec {
+        wide: false,
         id: id.to_string(),
         label: label.to_string(),
         doc: Some(format!("The {label}.")),
@@ -462,7 +463,8 @@ fn the_row_menu_copies_pastes_resets_and_stars_by_pointer_and_keyboard() {
         q.iter(w).next().and_then(|m| m.highlighted)
     };
     ui.move_to(Vec2::new(510.0, 690.0));
-    for _ in 0..5 {
+    // Copy, Paste, Reset to default, (Reset to file value is dimmed and skipped), Add to favorites.
+    for _ in 0..4 {
         ui.key(KeyCode::ArrowDown);
     }
     assert!(highlighted(&mut ui).is_some());

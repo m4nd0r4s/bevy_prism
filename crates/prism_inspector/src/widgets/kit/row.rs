@@ -192,6 +192,11 @@ pub fn field_menu(favorite: bool, has_reset: bool) -> ContextMenu {
     if !has_reset && let MenuItem::Entry(r) = &mut e[3] {
         r.enabled = false;
     }
+    // No host answers "reset to the file's value" yet (the model keeps what a reset goes back to,
+    // not the file's own text): the entry is there, dimmed (prism-az1.36 follow-up).
+    if let MenuItem::Entry(r) = &mut e[4] {
+        r.enabled = false;
+    }
     ContextMenu::new(e)
 }
 
@@ -208,6 +213,9 @@ pub struct RowInit {
     pub path: Option<String>,
     /// The row is a favorite.
     pub favorite: bool,
+    /// The value control is **wide** (an editor): it takes a line of its own under the label
+    /// instead of sharing the label's line.
+    pub wide: bool,
 }
 
 /// Spawns a row under `parent`; returns `(row, slot)`: spawn the value control under the slot.
@@ -308,29 +316,50 @@ pub fn spawn_property_row(
             linebreak: LineBreak::NoWrap,
             ..default()
         },
-        Node {
-            width: Val::Percent(38.0),
-            flex_shrink: 0.0,
-            overflow: Overflow::clip(),
-            ..default()
+        if init.wide {
+            Node {
+                flex_grow: 1.0,
+                min_width: Val::Px(0.0),
+                overflow: Overflow::clip(),
+                ..default()
+            }
+        } else {
+            Node {
+                width: Val::Percent(38.0),
+                flex_shrink: 0.0,
+                overflow: Overflow::clip(),
+                ..default()
+            }
         },
         ChildOf(line),
     ));
+    label_text.insert(super::ellipsis::Ellipsis::new(label));
     if let Some(doc) = doc {
         label_text.insert(Tooltip::new(label).body(doc));
     }
     let label_text = label_text.id();
     let slot = commands
         .spawn((
-            Node {
-                flex_grow: 1.0,
-                flex_basis: Val::Px(0.0),
-                min_width: Val::Px(0.0),
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(6.0),
-                ..default()
+            if init.wide {
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    width: Val::Percent(100.0),
+                    min_width: Val::Px(0.0),
+                    padding: UiRect::new(Val::Px(28.0), Val::Px(12.0), Val::Px(0.0), Val::Px(6.0)),
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                }
+            } else {
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(0.0),
+                    min_width: Val::Px(0.0),
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                }
             },
-            ChildOf(line),
+            ChildOf(if init.wide { root } else { line }),
         ))
         .id();
     let dot = commands
@@ -473,7 +502,15 @@ fn reset_row(
         }
     }
     if let Ok(r) = rows.get(row) {
-        for c in controls(r, children, fields) {
+        let ctl = controls(r, children, fields);
+        // A row whose value is an editor has no kit control to reset: the host answers.
+        if ctl.is_empty() {
+            commands.trigger(RowAction {
+                entity: row,
+                id: Cow::Borrowed("reset"),
+            });
+        }
+        for c in ctl {
             commands.trigger(ResetValue { entity: c });
         }
     }
@@ -548,7 +585,14 @@ pub(super) fn on_menu_chosen(
             }
         }
         "reset" => {
-            for c in controls(row, &children, &fields) {
+            let ctl = controls(row, &children, &fields);
+            if ctl.is_empty() {
+                commands.trigger(RowAction {
+                    entity: ev.entity,
+                    id,
+                });
+            }
+            for c in ctl {
                 commands.trigger(ResetValue { entity: c });
             }
         }
@@ -736,6 +780,8 @@ pub struct Category {
     pub expanded: bool,
     /// Something inside is modified: the dot.
     pub modified: bool,
+    /// The pillar whose accent the modified dot wears.
+    pub pillar: Pillar,
     /// Spawns the rows (runs when the category opens).
     pub builder: Builder,
     header: Entity,
@@ -888,6 +934,7 @@ pub fn spawn_category(
         count,
         expanded: false,
         modified: false,
+        pillar: Pillar::Materials,
         builder,
         header,
         chevron,
@@ -1044,6 +1091,9 @@ pub(super) fn style_categories(
     mut colors: Query<&mut BackgroundColor>,
 ) {
     for c in &cats {
+        if let Ok(mut d) = colors.get_mut(c.dot) {
+            set(&mut d.0, theme.color(c.pillar.accent()));
+        }
         if let Ok(mut n) = nodes.get_mut(c.dot) {
             set(
                 &mut n.display,

@@ -18,7 +18,7 @@ use bevy::window::SystemCursorIcon;
 
 use super::common::{focusable, inert, set, tid};
 use crate::fonts::{ICON_LINE_HEIGHT, Icon};
-use crate::theme::{PrismTheme, TextRole, token};
+use crate::theme::{Pillar, PrismTheme, TextRole, token};
 
 /// The look of a chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub enum ChipTone {
 
 impl ChipTone {
     /// `(ink, fill, border)` tokens and the fill's alpha.
-    fn colors(self, theme: &PrismTheme) -> (Color, Color, Color) {
+    fn colors(self, theme: &PrismTheme, pillar: Pillar) -> (Color, Color, Color) {
         match self {
             ChipTone::Neutral => (
                 theme.color(token::TEXT_SECONDARY),
@@ -67,9 +67,9 @@ impl ChipTone {
                 theme.color_a(token::STATUS_INFO, 0.3),
             ),
             ChipTone::On => (
-                theme.color(token::ACCENT_GRAPH),
-                theme.color_a(token::ACCENT_GRAPH, 0.16),
-                theme.color_a(token::ACCENT_GRAPH, 0.4),
+                theme.color(pillar.accent()),
+                theme.color_a(pillar.accent(), 0.16),
+                theme.color_a(pillar.accent(), 0.4),
             ),
         }
     }
@@ -105,7 +105,7 @@ fn build_chip(
     tone: ChipTone,
     icon: Option<Icon>,
 ) -> (Entity, Entity, Option<Entity>) {
-    let (ink, fill, border) = tone.colors(theme);
+    let (ink, fill, border) = tone.colors(theme, Pillar::Graph);
     let pill = commands
         .spawn((
             Node {
@@ -159,6 +159,8 @@ fn build_chip(
 pub struct ChipButton {
     /// On: the chip takes the accent.
     pub on: bool,
+    /// The pillar whose accent an "on" chip wears (the graph's violet unless a panel says so).
+    pub pillar: Pillar,
     /// The pill inside the hit area.
     pub pill: Entity,
     /// The label's `Text`.
@@ -199,6 +201,7 @@ pub fn spawn_chip_button(
     let (pill, label_e, icon_e) = build_chip(commands, theme, root, label, tone, icon);
     commands.entity(root).try_insert(ChipButton {
         on,
+        pillar: Pillar::Graph,
         pill,
         label: label_e,
         icon: icon_e,
@@ -269,7 +272,7 @@ pub(super) fn style(
         if chip.tone != tone {
             chip.tone = tone;
         }
-        let (ink, mut fill, line) = tone.colors(&theme);
+        let (ink, mut fill, line) = tone.colors(&theme, b.pillar);
         if hovered.get() && !b.on {
             fill = theme.color(token::SURFACE_FLOAT);
         }

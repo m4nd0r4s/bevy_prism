@@ -54,6 +54,8 @@ pub struct RowSpec {
     pub source: Option<ValueSource>,
     /// Why the row is disabled.
     pub disabled: Option<String>,
+    /// The value control is wide (an editor): it takes a line under the label.
+    pub wide: bool,
     /// Spawns the value control.
     pub build: RowBuilder,
 }
@@ -141,6 +143,28 @@ impl DetailsPanel {
         self.content
     }
 
+    /// Opens every category (next frame).
+    pub fn expand_all(&mut self) {
+        self.expanded = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        self.collapsed.clear();
+        self.dirty = true;
+    }
+
+    /// Closes every category (next frame).
+    pub fn collapse_all(&mut self) {
+        self.collapsed = self.spec.categories.iter().map(|c| c.id.clone()).collect();
+        self.expanded.clear();
+        self.dirty = true;
+    }
+
+    /// Chooses a filter chip (next frame).
+    pub fn set_filter(&mut self, filter: Filter) {
+        if self.filter != filter {
+            self.filter = filter;
+            self.dirty = true;
+        }
+    }
+
     /// Rebuilds the content next frame (the host changed the spec's values or rows).
     pub fn rebuild(&mut self) {
         self.dirty = true;
@@ -206,6 +230,15 @@ pub fn fuzzy(needle: &str, hay: &str) -> bool {
         .filter(|c| !c.is_whitespace())
         .all(|n| h.any(|c| c == n))
 }
+
+/// The id of the [`RowSpec`] a row was built from: a host that pushes new values into live rows
+/// (the model changed, the structure did not) finds the row by it.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+pub struct RowKey(pub String);
+
+/// The field's doc, kept on its row for the *Documentation* entry of the row menu.
+#[derive(Component, Clone, Debug)]
+pub struct RowDoc(pub Option<String>);
 
 /// A chip of the filter row.
 #[derive(Component, Clone, Copy, Debug)]
@@ -379,6 +412,9 @@ pub(super) fn rebuild(
                 if c.on != on {
                     c.on = on;
                 }
+                if c.pillar != p.spec.pillar {
+                    c.pillar = p.spec.pillar;
+                }
             }
         }
         // The count on the Modified chip.
@@ -423,6 +459,7 @@ pub(super) fn rebuild(
             spawn_section_header(
                 &mut commands,
                 &theme,
+                spec.pillar,
                 content,
                 "Favorites",
                 Some(Icon::Star),
@@ -480,13 +517,13 @@ pub(super) fn rebuild(
                 panel: root,
                 id: cat.id.clone(),
             });
-            if modified {
-                commands.queue(move |w: &mut World| {
-                    if let Some(mut c) = w.get_mut::<super::row::Category>(cat_e) {
-                        c.modified = true;
-                    }
-                });
-            }
+            let pillar = spec.pillar;
+            commands.queue(move |w: &mut World| {
+                if let Some(mut c) = w.get_mut::<super::row::Category>(cat_e) {
+                    c.modified = modified;
+                    c.pillar = pillar;
+                }
+            });
         }
         // The Advanced expander.
         let has_advanced = spec.categories.iter().any(|c| !c.advanced.is_empty());
@@ -578,6 +615,7 @@ pub struct AdvancedChip {
 fn spawn_section_header(
     commands: &mut Commands,
     theme: &PrismTheme,
+    pillar: Pillar,
     parent: Entity,
     title: &str,
     icon: Option<Icon>,
@@ -591,7 +629,7 @@ fn spawn_section_header(
                 padding: UiRect::axes(Val::Px(12.0), Val::Px(0.0)),
                 ..default()
             },
-            BackgroundColor(theme.color_a(token::ACCENT_MATERIALS, 0.05)),
+            BackgroundColor(theme.color_a(pillar.accent(), 0.05)),
             inert(),
             ChildOf(parent),
         ))
@@ -645,7 +683,7 @@ fn spawn_row_plain(
     favorite_copy: bool,
 ) {
     let prefix = if favorite_copy { "fav" } else { "row" };
-    let (_, slot) = spawn_property_row(
+    let (row, slot) = spawn_property_row(
         commands,
         theme,
         parent,
@@ -659,8 +697,12 @@ fn spawn_row_plain(
             source: r.source,
             path: Some(format!("{}.{}", spec.key, r.id)),
             favorite,
+            wide: r.wide,
         },
     );
+    commands
+        .entity(row)
+        .try_insert((RowKey(r.id.clone()), RowDoc(r.doc.clone())));
     let id = format!("{prefix}.{}.value", r.id);
     (r.build)(commands, slot, &id);
 }
@@ -713,17 +755,28 @@ pub(super) fn on_filter(
 /// The row menu's *Add to favorites*.
 pub(super) fn on_row_action(
     ev: On<RowAction>,
+    docs: Query<&RowDoc>,
+    mut commands: Commands,
     rows: Query<&PropertyRow>,
     parents: Query<&ChildOf>,
     mut panels: Query<&mut DetailsPanel>,
     mut prefs: ResMut<UiPrefs>,
 ) {
-    if ev.id != "favorite" {
-        return;
-    }
     let Ok(row) = rows.get(ev.entity) else {
         return;
     };
+    // `Documentation`: the field's doc comment as a toast (the tooltip says the same on hover).
+    if ev.id == "docs" {
+        let doc = docs.get(ev.entity).ok().and_then(|d| d.0.clone());
+        commands.trigger(super::toast::ShowToast::info(
+            row.label.clone(),
+            doc.unwrap_or_else(|| "This field has no documentation yet.".to_string()),
+        ));
+        return;
+    }
+    if ev.id != "favorite" {
+        return;
+    }
     let Some(path) = &row.path else {
         return;
     };

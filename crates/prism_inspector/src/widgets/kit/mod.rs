@@ -11,12 +11,15 @@
 //! `FocusIndicator`; every observer is **global and keyed on a component**, none per instance (an
 //! observer is an entity, and the budgets of §7.1 count entities).
 
+pub mod button;
 pub mod chip;
 pub mod choice;
 pub mod color;
 pub mod common;
 pub mod details;
+pub mod ellipsis;
 pub mod expr;
+pub mod item_list;
 pub mod keys;
 pub mod menu;
 pub mod notes;
@@ -33,11 +36,16 @@ pub mod vector;
 
 use bevy::prelude::*;
 
+pub use button::{ButtonKind, KitButton, spawn_button};
 pub use chip::{Chip, ChipButton, ChipTone, spawn_chip, spawn_chip_button};
 pub use choice::{EnumField, EnumSpec, spawn_enum_field};
 pub use color::{ColorField, EyedropperRequested, spawn_color_field};
 pub use common::{FieldError, KitClipboard, Look, Modified, ResetValue};
-pub use details::{CategorySpec, DetailsPanel, DetailsSpec, Filter, RowSpec, spawn_details_panel};
+pub use details::{
+    CategorySpec, DetailsPanel, DetailsSpec, Filter, RowKey, RowSpec, spawn_details_panel,
+};
+pub use ellipsis::Ellipsis;
+pub use item_list::{ItemChip, ItemList, ItemPicked, ItemRow, spawn_item_list};
 pub use keys::{CopyValue, KitField, PasteValue};
 pub use menu::{
     ContextMenu, MenuChosen, MenuEntry, MenuItem, MenuOrigin, MenuSpec, close_all, open_menu,
@@ -109,6 +117,8 @@ impl Plugin for KitPlugin {
             .add_observer(toggle::on_reset)
             .add_observer(toggle::on_copy)
             .add_observer(toggle::on_paste)
+            .add_observer(button::on_click)
+            .add_observer(button::on_key)
             .add_observer(chip::on_click)
             .add_observer(chip::on_key)
             .add_observer(choice::on_click)
@@ -167,6 +177,11 @@ impl Plugin for KitPlugin {
             .add_observer(row::on_header_click)
             .add_observer(row::on_header_key)
             .add_observer(row::on_reset_category)
+            .add_observer(item_list::on_search)
+            .add_observer(item_list::on_chip)
+            .add_observer(item_list::on_click)
+            .add_observer(item_list::on_key)
+            .add_observer(item_list::on_scroll)
             .add_observer(details::on_search)
             .add_observer(details::on_filter)
             .add_observer(details::on_row_action)
@@ -181,6 +196,8 @@ impl Plugin for KitPlugin {
                     state::animate,
                     menu::filter_search,
                     details::rebuild,
+                    item_list::update,
+                    ellipsis::fit,
                     crate::widgets::controls::size_buttons,
                     row::apply_disabled,
                     color::fit_swatches,
@@ -195,6 +212,7 @@ impl Plugin for KitPlugin {
                     number::scrub_readout,
                     toggle::style,
                     chip::style,
+                    button::style,
                     choice::style,
                     vector::style,
                     color::style,
@@ -203,6 +221,7 @@ impl Plugin for KitPlugin {
                     split::style,
                     toast::style,
                     thumb::style,
+                    item_list::style,
                     row::style_rows,
                     row::style_categories,
                 )
