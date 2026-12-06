@@ -6,7 +6,9 @@ This guide shows how to open the Prism inspector in a game, what each panel does
 
 This guide assumes the [materials guide](materials.md) and the [debug guide](debug.md).
 
-![The Materials panel in the grass example](../img/phase-4/inspector_materials.jpg)
+![The inspector shell: header, six grouped tabs, the Materials panel, the status bar, and the command palette over the scene](../ux/img/u3/shell_palette.png)
+
+> **Since v0.8.0 (U3) the inspector has a new shell**: a resizable zone on the right with six grouped tabs, a status bar, a command palette (`Cmd+K`) and settings. Section 2 below describes the panels as they were; where it says "tab" or "the Debug bar", read the grouped tab (section 1.1) and the status bar. The screenshots from Phase 4 are from the old shell.
 
 ## 1. Enabling: the `inspector` feature
 
@@ -24,6 +26,12 @@ The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug`
 | Key | Effect |
 |---|---|
 | `F12` | shows/hides the inspector |
+| `Cmd+K` (`Ctrl+K`) | the command palette (opens the inspector too) |
+| `Ctrl+1` to `Ctrl+6` | Materials, Textures, Compute, Nodes, VFX, Problems |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | next and previous group |
+| `Ctrl+J` | the bottom drawer |
+| `Cmd+,` | settings |
+| `?` | the keyboard shortcuts (in the settings), when no text is being edited |
 | `F5` | next view mode (Prism's, then those of the `bevy_dev_tools` overlay, and back to `Lit`) |
 | `F6` | toggles the NaN/Inf detector |
 | `F7` | moves the pixel inspector to the first NaN |
@@ -34,6 +42,49 @@ The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug`
 The panel is as tall as the window (it follows a resize). Each panel scrolls vertically with the mouse wheel or trackpad and has a scrollbar when its content does not fit. The example windows are resizable, and `F11` toggles borderless fullscreen.
 
 **Cost.** When closed, the inspector only collects errors (for the overlay). When open, in `grass` in release, the main world CPU time goes from 1.5 ms to 2.2–2.4 ms per frame. Per-job GPU timings stay enabled while it is open, which costs one compute pass per dispatch.
+
+### 1.1 The shell (v0.8.0)
+
+```text
+┌──────────────────────────────────────────────┬───────────────────────────────┐
+│                                              ▏ Prism ▸ Compute ▸ Buffers ▸ blades ⌘K│  header
+│   the scene (the zone overlays it)           ▏ ▣ Materials ▨ Textures ▤ Compute …    │  six tabs
+│                                              ▏ Jobs · Buffers · Dependencies          │  sub-tabs
+│                                              ▏ the page: a list, then the details     │
+│                                              ├───────────────────────────────┤
+│                                              ▏ drawer: Problems · Code · History      │
+├──────────────────────────────────────────────┴───────────────────────────────┤
+│ Lit ▾ · grass · Grass   1280, 1224        ● compiled 0.4 ms  1 unsaved  GPU 1.3 ms     ⚠ 0  16.6 ms  ▭ 🔔 ⚙ │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Six groups.** Materials, Textures, **Compute** (Jobs, Buffers, Dependencies), Nodes, **VFX** (Effects, Modules) and Problems. Each has an icon, a pillar color (the 2 px bar under the active tab and the 3 px stripe at the top of the zone), and a badge: an unsaved dot, or a count of jobs in error, graph problems and errors. A group opens on the sub-tab you left it on (and the last panel is remembered in `.prism/ui.ron`).
+- **Labels by width.** Every tab shows its label from 520 px of zone; between 400 and 520 only the active tab does; below 400 the strip is icons only and the labels are tooltips. The palette pill in the header becomes an icon under 440 px.
+- **The zone is resizable.** Drag its left edge (360 to 960 px, double click for 520), or use the commands `Zone width: 420 / 520 / 720` and `Maximize the panel`. It overlays the scene; the setting **Inset the scene viewport** cuts the scene cameras to the free area instead (it needs a separate camera with `IsDefaultUiCamera` for the UI: a camera's viewport would clip the inspector otherwise, and the setting says so). The width, the drawer and the sub-tabs are saved in `UiPrefs`.
+- **The breadcrumb** (`Prism ▸ Compute ▸ Buffers ▸ blades`) is clickable and shows what is selected.
+- **The bottom drawer** (`Ctrl+J`) has Problems (the error log), Code and History; the last two are placeholders until U7 and U5. Its top edge resizes it.
+- **The status bar replaces the Debug bar.** Left: the **view mode** (a chip; click for a menu of the modes, `F5` cycles), the selection, the pixel you last clicked on the scene (hover for the whole pixel report) and, with the detector on, the **NaN** count. Center: the graph's compile state, the number of unsaved edits, the GPU total of the jobs. Right: the errors (opens Problems), the frame time, the drawer toggle, the notification **bell** and the **settings** gear. The Debug bar's other buttons are commands: `Toggle NaN detector` (`F6`), `Go to first NaN` (`F7`), `Clear pixel selection`.
+- **Closed means free.** Closing the inspector despawns the whole shell and the page; opening builds the shell at once and the page over the next frames behind a skeleton; leaving a page despawns it, so only one page exists at a time. A panel that remembers what it built must forget it when its page is built again (`InspectorUi::rebuilt`).
+
+### 1.2 The command palette
+
+`Cmd+K` (`Ctrl+K` elsewhere) opens it over the window; `Esc` closes, `Up` and `Down` move, `Enter` runs, `Tab` completes the title, `Shift+Enter` runs and keeps it open. The commands about what is selected or open (`Material: Save grass`) are listed first under **For the selection**; an empty query shows your **recent** commands and the most used (a short list of suggestions on the first run); a query that matches nothing says so. The chips filter by All, Commands, Navigate and Settings. The matcher is the one of the node quick-add (`prism_inspector_core::fuzzy`: every word must match, the title counts most, the matched letters are drawn bold and underlined). About 80 commands ship with the shell (and one "go to" entry for every material, job, buffer, texture, graph, node, effect, module and error), and a plugin adds its own:
+
+```rust
+use prism_inspector::shell::commands::{Command, RegisterCommand};
+
+app.register_command(
+    Command::message("my.thing", "My thing: Do it", MyMessage)
+        .shortcut("F8")
+        .keywords("do,it"),
+);
+// and what depends on the world: one entry per item, made each time the palette opens
+app.register_command_provider(|world| vec![ /* Command::new(...) */ ]);
+```
+
+### 1.3 Settings and notifications
+
+The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI scale** (75 to 200%), the **zone width**, **reduce motion**, **inset the scene viewport**, **do not disturb** (silences info and success toasts; warnings and errors still show), the theme and the key map (one of each until the light theme and the Blender and Unity maps), **Reload theme file**, and the list of the shortcuts. A change of density, scale or palette rebuilds the shell and the open panel at once; a `.prism/theme.ron` that changes on disk while the inspector is open is reloaded within a second. The bell opens the last 50 notifications, newest first, filterable by severity.
 
 ### The look: theme, fonts, settings and the style gallery
 
@@ -338,9 +389,9 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1500 PRISM_INSPECTOR_CHECK=1 
   cargo run -p bevy_prism --example vfx_inspector --features inspector
 ```
 
-### Debug bar
+### The pixel inspector (formerly the Debug bar)
 
-The bar shows the current mode and has the Mode, NaN, "1st NaN" and "×" buttons, the last of which clears the selection. It also summarizes the pixel inspector: the number of fragments and, for the visible fragment, the material, the instance, `base_color`, `roughness` and `lit`.
+The Debug bar is gone (U3): its view mode, NaN detector and "1st NaN" are in the status bar and the palette (section 1.1). The pixel inspector's summary (the number of fragments and, for the visible fragment, the material, the instance, `base_color`, `roughness` and `lit`) is the tooltip of the pixel in the status bar.
 
 ![Pixel](../img/phase-4/inspector_pixel.jpg)
 
@@ -405,12 +456,12 @@ fn bump(inspector: Inspector, mut out: MessageWriter<InspectorCommand>) {
 ## 5. Check script (`PRISM_INSPECTOR_CHECK`)
 
 ```sh
-BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=640 PRISM_INSPECTOR_CHECK=1 \
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1160 PRISM_INSPECTOR_CHECK=1 \
   cargo run -p bevy_prism --features inspector --example grass
 ```
 
 After the normal `grass` captures, the script:
-1. opens the six panels and checks that they were populated;
+1. opens the six panels and checks that they were populated, and then runs the **shell phase** (`support/shell_check.rs`): each group by key (`Ctrl+1` to `Ctrl+6`) and by the palette, a real pointer drag on the zone's splitter (the zone gets 100 px wider), ten commands through the palette with their effects checked, and the pictures of the shell (`shell_*.png`);
 2. sends a real `ValueChange` to the R slider of the `tip` color and checks that the pixels change;
 3. scrolls the table of 1M blades;
 4. selects a pixel on the grass;

@@ -834,6 +834,118 @@ pub(crate) fn register_defaults(app: &mut App) {
         .keywords("paused,frame"),
     );
 
+    // ---- Nodes: selection, VFX: the timeline, the inspector itself --------------------------
+    cmds.push(
+        Command::message(
+            "nodes.select_all",
+            "Graph: Select all",
+            NodesPanelCommand::SelectAll,
+        )
+        .scope(Scope::Canvas)
+        .shortcut("Cmd+A")
+        .icon(Icon::Pointer)
+        .pillar(Pillar::Graph)
+        .enabled_if(graph_open),
+    );
+    cmds.push(
+        Command::message(
+            "nodes.clear_selection",
+            "Graph: Clear the selection",
+            NodesPanelCommand::ClearSelection,
+        )
+        .scope(Scope::Canvas)
+        .icon(Icon::Close)
+        .pillar(Pillar::Graph)
+        .enabled_if(graph_open),
+    );
+    {
+        use crate::panels::vfx::VfxPanelCommand as V;
+        for (id, title, msg, icon, keys) in [
+            (
+                "vfx.play",
+                "Effect: Play",
+                V::Play(true),
+                Icon::Play,
+                "play,resume",
+            ),
+            (
+                "vfx.pause",
+                "Effect: Pause",
+                V::Play(false),
+                Icon::Pause,
+                "stop,freeze",
+            ),
+            (
+                "vfx.restart",
+                "Effect: Restart",
+                V::Restart,
+                Icon::Rewind,
+                "again,reset",
+            ),
+            (
+                "vfx.step",
+                "Effect: Step one frame",
+                V::StepFrame,
+                Icon::Step,
+                "frame,advance",
+            ),
+            (
+                "vfx.loop",
+                "Effect: Loop the range",
+                V::Loop(true),
+                Icon::Refresh,
+                "repeat,timeline",
+            ),
+            (
+                "vfx.unloop",
+                "Effect: Stop looping",
+                V::Loop(false),
+                Icon::Refresh,
+                "repeat,timeline",
+            ),
+            (
+                "vfx.gizmos",
+                "Effect: Show gizmos",
+                V::Gizmos(true),
+                Icon::Eye,
+                "colliders,forces",
+            ),
+            (
+                "vfx.nogizmos",
+                "Effect: Hide gizmos",
+                V::Gizmos(false),
+                Icon::EyeOff,
+                "colliders,forces",
+            ),
+        ] {
+            cmds.push(
+                Command::message(id, title, msg)
+                    .scope(Scope::Panel(Group::Vfx))
+                    .icon(icon)
+                    .pillar(Pillar::Vfx)
+                    .keywords(keys),
+            );
+        }
+    }
+    cmds.push(
+        Command::message(
+            "shell.open",
+            "Open inspector",
+            InspectorUiCommand::Open(true),
+        )
+        .icon(Icon::PanelRight)
+        .keywords("show"),
+    );
+    cmds.push(
+        Command::message(
+            "shell.close",
+            "Close inspector",
+            InspectorUiCommand::Open(false),
+        )
+        .icon(Icon::PanelRight)
+        .keywords("hide"),
+    );
+
     // ---- Problems ---------------------------------------------------------------------------
     cmds.push(
         Command::message(

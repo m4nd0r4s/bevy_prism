@@ -316,6 +316,16 @@ fn pictures() {
     }
 }
 
+/// The same window as `docs/ux/img/u1/before_materials.png` (1000 x 700), in the new shell.
+#[test]
+fn picture_after_materials() {
+    let Some(mut ui) = shell_rig("shell_after", Vec2::new(1000.0, 700.0), 1.0) else {
+        return;
+    };
+    open_on(&mut ui, Panel::Materials);
+    ui.save("after_materials", Crop::All);
+}
+
 #[test]
 fn pictures_two() {
     let Some(mut ui) = shell_rig("shell_pictures2", Vec2::new(1600.0, 900.0), 1.0) else {
@@ -1120,4 +1130,82 @@ fn the_layout_round_trips_through_the_prefs() {
     assert!(back.drawer_open && !back.maximized);
     assert_eq!(back.drawer_tab, DrawerTab::History);
     assert_eq!(back.sub_tabs, l.sub_tabs);
+}
+
+// ---- goldens -----------------------------------------------------------------------------------
+
+/// The look of the shell's chrome: the header with the tabs, the status bar and the palette, as
+/// crops (goldens are macOS and Metal only, like the kit's).
+#[test]
+fn the_shell_chrome_goldens() {
+    use prism_test::Tolerance;
+    let tol = Tolerance::MaxDiff { max: 28, mean: 0.6 };
+    let size = Vec2::new(1000.0, 700.0);
+    let Some(mut ui) = shell_rig("shell_goldens", size, 1.0) else {
+        return;
+    };
+    open_on(&mut ui, Panel::Compute);
+    ui.wait_frames(6);
+    // The zone's top: the stripe, the header, the six tabs and the sub-tabs.
+    let top = Rect::new(size.x - 520.0, 0.0, size.x, 3.0 + 40.0 + 38.0 + 36.0);
+    ui.golden("shell_header_tabs", Crop::Rect(top), tol);
+    // The status bar, left half (the view mode, the selection) and the right (frame time, icons).
+    ui.golden(
+        "shell_status_bar",
+        Crop::Rect(Rect::new(0.0, size.y - 24.0, size.x, size.y)),
+        tol,
+    );
+    // Narrow: icons only.
+    send(&mut ui, InspectorUiCommand::ZoneWidth(380.0));
+    ui.wait_frames(6);
+    ui.golden(
+        "shell_tabs_icons_only",
+        Crop::Rect(Rect::new(
+            size.x - 380.0,
+            0.0,
+            size.x,
+            3.0 + 40.0 + 38.0 + 36.0,
+        )),
+        tol,
+    );
+    send(&mut ui, InspectorUiCommand::ZoneWidth(520.0));
+    show(&mut ui, Panel::Materials);
+    open_palette(&mut ui);
+    ui.type_text("mat");
+    ui.wait_frames(4);
+    ui.golden("shell_palette", Crop::Id("palette", 6.0), tol);
+}
+
+/// §3.3: about 80 commands, every one with a title, a stable id and (where it has one) its key.
+#[test]
+fn the_registry_has_about_eighty_commands_with_unique_ids() {
+    let Some(ui) = shell_rig("shell_registry", WINDOW, 1.0) else {
+        return;
+    };
+    let reg = ui
+        .world()
+        .resource::<prism_inspector::shell::commands::CommandRegistry>();
+    let n = reg.commands().len();
+    println!("COMMANDS {n}");
+    assert!(n >= 80, "{n} commands");
+    let mut ids: Vec<&str> = reg.commands().iter().map(|c| c.id.as_ref()).collect();
+    ids.sort_unstable();
+    let before = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), before, "ids are unique");
+    assert!(reg.commands().iter().all(|c| !c.title.is_empty()));
+    // The keys the docs name are on their commands.
+    for (id, key) in [
+        ("shell.toggle", "F12"),
+        ("view.next", "F5"),
+        ("nan.toggle", "F6"),
+        ("nan.first", "F7"),
+        ("panel.nodes", "Ctrl+4"),
+    ] {
+        assert_eq!(
+            reg.get(id).and_then(|c| c.shortcut.as_deref()),
+            Some(key),
+            "{id}"
+        );
+    }
 }

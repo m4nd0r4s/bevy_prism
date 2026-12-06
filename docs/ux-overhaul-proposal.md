@@ -1236,3 +1236,75 @@ Every item is a bead under prism-az1 (label `ux`):
 | prism-az1.44 | post-v0.8.0 | long press opens a context menu |
 
 Closed by U2: prism-az1.4 (the session), .17, .18, .19, .20, .21 and .32. prism-az1.27 (IME and overflow scrolling in notes) stays open for U8.
+
+## Deviations (U3)
+
+Session U3 (beads prism-az1.5, .22, .28 and .37): the shell of §3.1 to §3.7 as `prism_inspector::shell`: the header with a clickable breadcrumb and the `Cmd+K` pill, six grouped tabs with sub-tabs (both `bevy_ui_widgets::tabs`), a resizable right zone, a bottom drawer, the status bar that replaces the Debug bar, the `CommandRegistry`, the palette and global search, `Ctrl+1..6`, `Ctrl+Tab`, settings and the notification list. The old nine panels moved in unchanged (each is now a **page**; the nine are still `Panel`, the six are `shell::Group`). The shared matcher is `prism_inspector_core::fuzzy`. Pictures are in [`docs/ux/img/u3/`](ux/img/u3/) (taken by the `grass` script from the real example: `shell_1_materials.png` to `shell_6_problems.png`, `shell_3b_buffers.png`, `shell_3c_dependencies.png`, `shell_palette.png` to compare with [`inspector_shell.png`](ux/mockups/inspector_shell.png), `shell_narrow_460.png` and `shell_narrow_380.png`, `shell_drawer.png`, `shell_settings.png`, `shell_pixel.png`; `after_materials.png` against `u1/before_materials.png`, same window).
+
+### What was built
+
+- **Layout.** The zone is a column (3 px accent stripe, header 40, tabs 38, sub-tabs 36, page host, drawer) beside a 4 px splitter (`kit::SplitView`'s handle: 360 to 960, default 520, double click resets), with presets `420 / 520 / 720 / maximize` as commands and in the settings; the width, the drawer, the drawer tab, the sub-tab of each group, the last panel, do-not-disturb, recents and use counts are `UiPrefs` fields (written 300 ms after the last change). The status bar is its own root, 24 px, full width. The toast host sits above it and left of the zone (`ToastAnchor`, prism-az1.37). Overlay is the default; **Inset the scene viewport** works for apps with a separate `IsDefaultUiCamera` (see below).
+- **Pages.** `shell::pages`: one page exists at a time. Showing a page takes three frames (the page that was shown is despawned and a skeleton shows; the container is built; the page is ready and its panel fills it), never a half-built page (a test checks every frame). A panel that caches what it built compares `InspectorUi::rebuilt(panel, &mut epoch)`: the eight panels that do were adapted. **Closing despawns the shell, the page, the popups and the nodes overlay** (prism-az1.22).
+- **Palette.** 85 static commands (panels and sub-tabs, 13 view modes, NaN and pixel, layout and drawer, settings, notifications, the graph tools, effects, problems) and providers that make one "go to" entry per material, job, buffer, texture, graph, node of the open graph, effect, module and error, and the commands for the selection (`Material: Save grass`, `Job: Pause`). Contextual first, recents and most used, chips, a no-match row, `kbd` pills (`⌘S` on a Mac), highlights. The list is a pool of 10 slots of 10 entities, so typing spawns nothing.
+- **Settings** (kit fields): density, UI scale, zone width, reduce motion, inset, do not disturb, theme and key map (one choice each: placeholders), reload theme file, the shortcut list. A change of density, scale or palette rebuilds the shell and the panel in use and reopens the settings; `.prism/theme.ron` is reloaded when its modification time changes (checked once a second while the inspector is open) (prism-az1.28).
+- **Notification center**: the last 50 toasts, newest first, filter by severity, clear; `ToastPolicy` for do not disturb (the history keeps everything).
+- **Kit gate** (prism-az1.37): `KitGate`, off while the inspector is closed and no toast waits; every per-frame system of the kit runs behind it. A `TabGroup` is on the zone and on the status bar. The kit's layers moved to `theme::layer` (menus, tooltips and toasts were under the shell's `GlobalZIndex(1000)`).
+- **Empty states** (§6.1): a page whose list has no rows shows its empty state instead of blank stripes; the drawer's three tabs are never blank.
+
+### Budgets of §7.1, measured (release, M4 Pro, `PRISM_UI_BENCH=1`, a machine at load average 6 to 8)
+
+| Row | Budget | Measured | Holds? |
+|---|---|---|---|
+| Closed | at most 12 UI entities, 0 ms | **0 `Node`s, +3 entities** after use; main-world 1.42 ms against 1.21 never opened (grass) | entities yes; the 0.2 ms is the always-on systems of the audit bead prism-az1.53 |
+| Open, idle, entities | at most 1,500 | grass: Materials +609, Compute +259, Buffers +492, Textures +328, Dependencies +206, Errors +213, Nodes +255; vfx_inspector: Particles +827, VFX +530 (was +1,433 to +1,720 and +3,057 to +3,075) | yes |
+| Open, idle, CPU over closed | at most +0.9 ms | +0.6 to +0.75 ms on grass (1.21 closed, 1.80 to 1.96 open); +0.6 and +0.8 on vfx_inspector | yes |
+| First open | one frame of 12 to 24 ms before | Materials **12.7 ms**, Particles 15.8 ms in one frame (the shell and the container are cheap: the panel's own builder is the cost); every other page at most 5.2 ms | **no** (prism-az1.45) |
+| Panel switch | at most 3 frames for 300 entities | the page takes 3 frames; the worst frame of a switch is at most 3.7 ms (Textures 3.7, Buffers 3.3, Nodes 2.7), 8.3 ms for Particles | yes below 300 entities and for the shell; the panel content builders stay one-shot (prism-az1.45) |
+| Palette | at most 150 entities, first frame at most 2 ms, fuzzy at most 1 ms for 2,000 | **+139 entities**; search 0.01 ms for 134 commands (the unit test ranks 2,000 in under 1 ms in release); first frames 5.4 ms (grass) and 5.9 ms (vfx_inspector) over a 1.2 to 1.6 ms frame | entities and fuzzy yes; the first frame **no** (the first layout of about 60 new strings, one frame of glyph work that a second open does not pay; not optimised) |
+
+### What differed from the plan
+
+| Where | Plan | What U3 found or chose | Consequence |
+|---|---|---|---|
+| §3.3 "shared `prism_inspector_core::fuzzy`" | the matcher moves to core | `prism_inspector_core` depends on `prism_nodes`, whose quick-add must use it: the code is `prism_nodes::fuzzy`, re-exported as `prism_inspector_core::fuzzy` (the path the UI uses); the ranking tests of the quick-add are unchanged | none |
+| §3.3 palette width | 560 px | **620 px** (the mockup's) | none |
+| §3.3 "about 80 commands" | | 85 static ones and one go-to entry per item (134 in `grass`, 168 in `vfx_inspector`); the Materials fields, Textures and Particles have no commands of their own yet | prism-az1.51 |
+| §3.3 arguments, key map | v2 | one step; a Default key map and a read-only shortcut list | prism-az1.50 |
+| §3.2 "last panel and sub-tab remembered per project" | | in `.prism/ui.ron` (a project's folder), restored when the shell is built | none |
+| §3.2 "panel header carries a 3 px accent stripe" | | a 3 px stripe at the top of the zone (the mockup has none; the active tab's 2 px bar is the mockup's) | a difference from the picture |
+| §3.7 status bar | frame ms **and the inspector's own cost**; compile `applying…` | frame time (mean of a quarter second) only; compile is compiled, paused or error | prism-az1.46 |
+| §3.7 Debug bar functions | status bar and palette | all moved: view mode (chip menu, `F5`), NaN (count in the bar, `F6`, `F7`), clear selection (a command), the pixel report (the tooltip of the pixel). `panels::debug_bar` is now `panels::pixel` (the click-to-select only) | none |
+| §3.1 scene viewport inset | a setting | needs a **separate UI camera** (`IsDefaultUiCamera`): a camera's viewport clips the UI it draws. Without one the setting says so and does nothing; the examples present an offscreen image on one full-window camera, where an inset would crop it | prism-az1.49 |
+| §3.6 notifications | progress toasts, actions that stay | the toast history, severity filter, clear and do not disturb; U5 extends | prism-az1.38 |
+| §7.1 "hidden tabs are not spawned" | | one page exists at a time, so leaving a page **loses its scroll position and list state**, and closing the inspector loses the canvas pan and zoom | prism-az1.47, prism-az1.48 |
+| §7.2 layout walker "at three window sizes and three UI scales" | | window widths 1000, 1400, 1920 at scales 1.0, 1.5, 2.0 (the UI is the window over the scale: 500 px at 1000 and 2.0), over the zone and the status bar for **all nine pages**, with the drawer open; the rig has no jobs or buffers, so the busy panels are checked in the `grass` script only by hand | the walker found: status items 23 px (the bar's border), sub-tabs 20 px, crumbs 18 px, the Particles hint wider than the zone (all fixed) |
+| §8.1 U3 gate, "resizes the zone with a real pointer" | | `support/shell_check.rs` (the `grass` script) sends real `PointerInput` and `KeyboardInput` messages, and its first version found that picking ignores a move with a zero delta | none |
+| `UiDriver` | | `with_config`, `with_setup` (a shader file before the plugins) and `target()`; the layout walker names a text node by its text | none |
+| `Ctrl+A` in a text field | | not answered by the text input in the synthetic keyboard (it appended instead of selecting): the tests clear with `Backspace` | none |
+
+### Goldens
+
+New, in `tests/golden/apple_m4_pro_metal/ui/`: `shell_header_tabs`, `shell_tabs_icons_only`, `shell_status_bar` and `shell_palette` (crops, `MaxDiff { max: 28, mean: 0.6 }`). No existing golden changed.
+
+### Scripted checks changed
+
+`grass` gained the shell phase (500 frames, `PRISM_EXIT_AFTER` 640 to 1160 in `scripts/gate.sh`); `material2d`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics` and `material_lab` pass **unchanged** (they open panels by `InspectorUiCommand::Show`, which the shell keeps). `tests/panel_scroll`, `nodes_panel`, `materials_look` and the other panel tests pass unchanged except that a page now takes three frames after `Show`.
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`):
+
+| Bead | Session | What |
+|---|---|---|
+| prism-az1.45 | U4 | panel content builders in at most 3 frames (Materials 12.7 ms in one frame) |
+| prism-az1.46 | U5 | the status bar's own cost and the compile `applying…` state |
+| prism-az1.47 | U12 | scroll position and list state of a despawned page |
+| prism-az1.48 | U6 | the node canvas view survives closing the inspector |
+| prism-az1.49 | post-v0.8.0 | inset the viewport for apps that present an offscreen image |
+| prism-az1.50 | post-v0.8.0 | palette arguments and the key map editor |
+| prism-az1.51 | U4, U10, U11 | each panel registers its commands |
+| prism-az1.52 | U12 | the hand check of the shell (`docs/ux/hand-check.md`, section U3) |
+| prism-az1.53 | U12 | audit what still runs while closed (the 0.2 ms) |
+| prism-az1.54 | U12 | shell goldens at DPR 2 and the other densities |
+
+Closed by U3: prism-az1.5 (the session), .22, .28 and .37.

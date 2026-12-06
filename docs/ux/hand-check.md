@@ -60,6 +60,39 @@ Verdict: [ ] pass [ ] meh [ ] fail. Notes: .....................................
 
 ---
 
+## U3 (available now): the shell
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=1 \
+  cargo run --release -p bevy_prism --example grass --features inspector
+```
+
+### 3.0.1 The zone, the tabs and the status bar
+
+Do: drag the left edge of the zone slowly and fast (360 to 960 px, wandering the pointer above and below), double click it; press `Ctrl` + `1` to `6` and `Ctrl` + `Tab`; click the tabs and the Compute sub-tabs; narrow the zone below 520 and below 400 px and watch the labels; click the view-mode chip and choose a mode; hover the status items; open the bell and the gear.
+
+Pass looks like: the cursor is a column-resize arrow on the edge and stays one for the whole drag, and the zone follows the pointer with no lag even on Buffers (a 1M-row table); the labels go to the active tab only and then to icons only with tooltips; a click on a tab shows the new page within three frames and never an empty body.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 3.0.2 The palette
+
+Do: press `Cmd` + `K` with the inspector closed (it opens), type `mat`, `buf`, `zone`, a word that matches nothing; use `Up`, `Down`, `Tab`, `Enter`, `Shift` + `Enter`, `Esc`; click a row; click outside it; reopen it and look at the recent commands.
+
+Pass looks like: the palette appears at once; typing never stutters; the highlighted row follows the arrows and the pointer; the matched letters are bold and underlined; the commands about the selection are on top.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 3.0.3 Settings and the drawer
+
+Do: change the density (Compact, Spacious), the UI scale (75 to 200%) and reduce motion in the settings, and toggle do not disturb with `T` toasts from the style gallery; open the drawer with `Ctrl` + `J`, switch its tabs and drag its top edge; close and reopen the inspector several times.
+
+Pass looks like: density and scale change every panel at once with no clipped text, and the settings stay open; the drawer is never blank; closing the inspector leaves the scene as smooth as before it was opened.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+---
+
 ## Checkpoint 1: end of U6 (node editor I: canvas and nodes)
 
 *(available from U6)* The canvas feel items. Use the graph editor with a graph open:
