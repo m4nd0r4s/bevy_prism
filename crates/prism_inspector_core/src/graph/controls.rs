@@ -21,8 +21,9 @@ use prism_nodes::{Blend, Dim, Lit, Model, Op, Property, Ty, Ui, Wire};
 
 use super::editor::{NodesPanelCommand, Session};
 use super::properties::{
-    BLENDS, CULLS, MODELS, NORMAL_SPACES, PropertyPart, RENDER_METHODS, SettingsPart,
-    VARIANT_TYPES, blend_index, default_control, edit_property, edit_settings, model_index,
+    BLENDS, CULLS, MODELS, NORMAL_SPACES, PortList, PropertyPart, RENDER_METHODS, SettingsPart,
+    VARIANT_TYPES, blend_index, default_control, edit_property, edit_settings, format_named_types,
+    model_index,
 };
 
 /// What a control edits.
@@ -79,6 +80,12 @@ pub enum ControlTarget {
     },
     /// The graph's name.
     GraphName,
+    /// A list of the graph's `kind` (the ports of a subgraph, the attributes of a particle graph),
+    /// as text: `base: Vec3, roughness: F32`.
+    Ports {
+        /// Which list.
+        list: PortList,
+    },
     /// The title of a group.
     GroupTitle {
         /// The group's index.
@@ -535,6 +542,9 @@ fn prop_control(s: &Session, name: &str, part: &PropertyPart) -> Option<ControlK
         (PropertyPart::Values, Property::Variant { values, .. }) => ControlKind::Text {
             value: values.join(", "),
         },
+        (PropertyPart::Members, Property::Global { fields, .. }) => ControlKind::Text {
+            value: format_named_types(fields.iter().map(|(n, t)| (n.as_str(), *t))),
+        },
         _ => return None,
     })
 }
@@ -560,6 +570,12 @@ pub fn panel_control(s: &Session, t: &ControlTarget, pickers: &Pickers) -> Optio
             "name".into(),
             ControlKind::Text {
                 value: g.name.clone(),
+            },
+        ),
+        ControlTarget::Ports { list } => (
+            list.label().into(),
+            ControlKind::Text {
+                value: format_named_types(list.items(&g.kind)?),
             },
         ),
         ControlTarget::GroupTitle { index } => (
@@ -716,6 +732,12 @@ pub fn panel_command(
         ControlTarget::GraphName => match v {
             ControlValue::Text(n) => Some(NodesPanelCommand::SetName {
                 name: n.trim().to_string(),
+            }),
+            _ => None,
+        },
+        ControlTarget::Ports { list } => match v {
+            ControlValue::Text(t) => Some(NodesPanelCommand::SetKind {
+                kind: Box::new(list.edit(&s.graph.kind, &t)?),
             }),
             _ => None,
         },

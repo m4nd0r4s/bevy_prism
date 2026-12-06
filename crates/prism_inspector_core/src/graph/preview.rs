@@ -901,10 +901,14 @@ fn session_info(editor: &GraphEditor) -> Option<Open> {
 /// Why a graph has no thumbnails, if it has none.
 fn unsupported(graph: &prism_nodes::Graph) -> Option<String> {
     match (&graph.kind, &graph.host) {
-        (Kind::Post | Kind::Particle, _) => Some(format!(
-            "no thumbnails for a `{}` graph: its targets arrive with session G8",
-            graph.kind.name()
-        )),
+        (Kind::Post, _) => Some(
+            "no thumbnails for a post graph: its nodes work on the pixel of a camera image, not on a surface (a synthetic source is a later bead)"
+                .into(),
+        ),
+        (Kind::Particle { .. }, _) => Some(
+            "no thumbnails for a particle graph: its nodes work on the state of a particle, which has no picture of its own"
+                .into(),
+        ),
         (_, Some(host)) => Some(format!(
             "no thumbnails: this graph has the typed host `{host}`, which owns its layout"
         )),

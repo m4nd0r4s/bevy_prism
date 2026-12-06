@@ -53,8 +53,9 @@ pub use preview::{
 };
 pub use problems::{Fix, Problem, ProblemSource, counts, problems};
 pub use properties::{
-    BLENDS, CULLS, MODELS, NORMAL_SPACES, PropertyPart, RENDER_METHODS, SettingsPart,
-    VARIANT_TYPES, blend_index, default_control, edit_property, edit_settings, model_index,
+    BLENDS, CULLS, MODELS, NORMAL_SPACES, PortList, PropertyPart, RENDER_METHODS, SettingsPart,
+    VARIANT_TYPES, blend_index, default_control, edit_property, edit_settings, format_named_types,
+    model_index, parse_named_types,
 };
 
 /// One `.pgraph` under the asset roots.
@@ -821,6 +822,17 @@ fn recompile_user(
 }
 
 /// Registers the graph editor (added by [`InspectorCorePlugin`](crate::InspectorCorePlugin)).
+/// Mirrors the registered hosts into the editor (the post effects and particle modules a graph can
+/// be written for).
+fn sync_hosts(hosts: Option<Res<prism_asset::GraphHosts>>, mut editor: ResMut<GraphEditor>) {
+    let Some(hosts) = hosts.filter(|h| h.is_changed()) else {
+        return;
+    };
+    if editor.hosts.as_slice() != hosts.all() {
+        editor.hosts = hosts.all().to_vec();
+    }
+}
+
 pub(crate) fn build(app: &mut App) {
     preview::build(app);
     app.init_resource::<GraphEditor>()
@@ -833,6 +845,7 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(
             Update,
             (
+                sync_hosts,
                 tick_clock,
                 rescan,
                 poll_scan,

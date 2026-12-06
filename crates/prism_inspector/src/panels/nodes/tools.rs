@@ -17,8 +17,8 @@ use prism_asset::{GraphDiagnostics, NodeLibrary};
 use prism_inspector_core::InspectorCommand;
 use prism_inspector_core::graph::{
     Control, ControlKind, ControlTarget, Fix, GraphEditor, NodesPanelCommand, PgraphIndex, Pickers,
-    Problem, PropertyPart, Session, SettingsPart, code_view, counts, edit_env, node_controls,
-    panel_control, problems,
+    PortList, Problem, PropertyPart, Session, SettingsPart, code_view, counts, edit_env,
+    node_controls, panel_control, problems,
 };
 use prism_nodes::edit::{PROPERTY_KINDS, fresh_property_name, new_property};
 use prism_nodes::{Property, Severity, Ty};
@@ -226,7 +226,9 @@ fn property_targets(p: &Property) -> Vec<ControlTarget> {
             v.push(part(PropertyPart::Values));
             v.push(part(PropertyPart::Default));
         }
-        Property::Global { .. } => {}
+        Property::Global { .. } => v.push(part(PropertyPart::Members)),
+        // The tables of a particle module are the host's: only the name and the type of a curve.
+        Property::Curve { .. } | Property::Gradient { .. } => {}
     }
     v
 }
@@ -420,17 +422,6 @@ fn build_properties(
                 button(commands, r, "×", false)
                     .observe(send(NodesPanelCommand::RemoveProperty { name }));
             }
-        }
-        if let Property::Global { fields, .. } = p {
-            let list = fields
-                .iter()
-                .map(|(n, t)| format!("{n}: {}", t.name()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            commands.spawn((
-                text(fonts, format!("members: {list}"), TextStyle::MonoDim),
-                ChildOf(card),
-            ));
         }
     }
     let add = commands.spawn((row(6.0), ChildOf(parent))).id();
@@ -923,12 +914,22 @@ pub(crate) fn update_tools(
             tools.collapsed.contains("properties"),
         );
     }
+    // The ports of a subgraph and the attributes of a particle graph are text, next to the name.
+    let kind_targets = PortList::of(&s.graph)
+        .iter()
+        .map(|&list| ControlTarget::Ports { list });
     let mut setting_controls: Vec<Control> = [ControlTarget::GraphName]
         .into_iter()
+        .chain(kind_targets)
         .chain(setting_targets())
         .filter_map(|t| panel_control(s, &t, &pickers))
         .collect();
-    setting_controls.sort_by_key(|c| !matches!(c.target, ControlTarget::GraphName));
+    setting_controls.sort_by_key(|c| {
+        !matches!(
+            c.target,
+            ControlTarget::GraphName | ControlTarget::Ports { .. }
+        )
+    });
     let set_key = format!(
         "{}|{}|{}",
         s.path,

@@ -253,6 +253,13 @@ pub enum NodesPanelCommand {
         /// `false` while a slider is being dragged.
         is_final: bool,
     },
+    /// Replaces the graph's `kind` with another of the **same** kind: the ports of a subgraph, the
+    /// layout and attributes of a particle graph. Nodes that name a port that is gone show the
+    /// error of the compile.
+    SetKind {
+        /// The kind.
+        kind: Box<Kind>,
+    },
     /// Sets the graph's `name` (the module is `prism_generated::<name>`).
     SetName {
         /// The name.
@@ -870,6 +877,10 @@ pub struct GraphEditor {
     pub copied: Option<String>,
     /// Text a `Paste` without text reads, when the app has no system clipboard to ask.
     pub clipboard: String,
+    /// The typed hosts the app registered (`PostProcessMaterial`s, `ParticleModule`s): a post or
+    /// particle graph that names one gets what the host offers declared when it is opened, so the
+    /// palette lists it (proposal §3.4). Mirrored from `GraphHosts` by the app's system.
+    pub hosts: Vec<prism_nodes::HostSchema>,
 }
 
 /// The default debounce of structural edits (seconds).
@@ -888,11 +899,23 @@ impl Default for GraphEditor {
             clock: 0.0,
             copied: None,
             clipboard: String::new(),
+            hosts: Vec::new(),
         }
     }
 }
 
 impl GraphEditor {
+    /// The host a post or particle graph names, if the app registered it.
+    pub fn host_of(&self, graph: &Graph) -> Option<&prism_nodes::HostSchema> {
+        let kind = match graph.kind {
+            Kind::Post => prism_nodes::HostKind::Post,
+            Kind::Particle { .. } => prism_nodes::HostKind::Particle,
+            _ => return None,
+        };
+        let name = graph.host.as_deref()?;
+        self.hosts.iter().find(|h| h.kind == kind && h.name == name)
+    }
+
     /// The graph the canvas shows.
     pub fn current(&self) -> Option<&Session> {
         self.sessions.get(self.current.as_deref()?)
@@ -920,7 +943,12 @@ impl GraphEditor {
     }
 
     /// Opens `graph` as `path`, compiles it and makes it current.
-    pub fn open(&mut self, path: &str, graph: Graph, env: &EditEnv) {
+    pub fn open(&mut self, path: &str, mut graph: Graph, env: &EditEnv) {
+        // A hosted post or particle graph declares what its host offers (the fields it reads, the
+        // layout's attributes): the baseline of the session, so opening alone is not an edit.
+        if let Some(h) = self.host_of(&graph) {
+            h.fill(&mut graph);
+        }
         let mut s = Session::new(path, graph);
         s.recompile(env);
         self.sessions.insert(path.to_string(), s);
@@ -1434,6 +1462,22 @@ impl GraphEditor {
                 let changed = s.edit(is_final, |g| {
                     let c = g.settings != *settings;
                     g.settings = *settings;
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                Outcome::Done
+            }
+            C::SetKind { kind } => {
+                if std::mem::discriminant(&s.graph.kind) != std::mem::discriminant(&*kind) {
+                    return Outcome::Rejected(
+                        "`SetKind` edits the ports of the same kind of graph".into(),
+                    );
+                }
+                let changed = s.edit(true, |g| {
+                    let c = g.kind != *kind;
+                    g.kind = *kind;
                     c
                 });
                 if changed {

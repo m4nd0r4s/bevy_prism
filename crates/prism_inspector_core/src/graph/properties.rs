@@ -28,6 +28,105 @@ pub enum PropertyPart {
     Optional,
     /// The variants of an enum: `Low, Medium, High` (empty makes it a plain variant).
     Values,
+    /// The members a `Global` graph reads: `wind_strength: F32, wind_dir: Vec3`.
+    Members,
+}
+
+/// Reads `name: Type, name: Type` (the members of a `Global`, the ports of a subgraph, the
+/// attributes of a particle layout). `None` when a name is not a valid identifier, is repeated, or
+/// a type is not one the format knows.
+pub fn parse_named_types(text: &str) -> Option<Vec<(String, Ty)>> {
+    let mut out: Vec<(String, Ty)> = Vec::new();
+    for item in text.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let (name, ty) = item.split_once(':')?;
+        let (name, ty) = (name.trim(), Ty::parse(ty.trim())?);
+        if prism_nodes::edit::valid_property_name(name).is_err()
+            || out.iter().any(|(n, _)| n == name)
+        {
+            return None;
+        }
+        out.push((name.to_string(), ty));
+    }
+    Some(out)
+}
+
+/// The text [`parse_named_types`] reads.
+pub fn format_named_types<'a>(items: impl IntoIterator<Item = (&'a str, Ty)>) -> String {
+    items
+        .into_iter()
+        .map(|(n, t)| format!("{n}: {}", t.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Which list of a graph's `kind` a control edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortList {
+    /// The inputs of a `kind: Subgraph`.
+    Inputs,
+    /// The outputs of a `kind: Subgraph`.
+    Outputs,
+    /// The attributes of a `kind: Particle`.
+    Attributes,
+}
+
+impl PortList {
+    /// The label of the control.
+    pub fn label(self) -> &'static str {
+        match self {
+            PortList::Inputs => "inputs",
+            PortList::Outputs => "outputs",
+            PortList::Attributes => "attributes",
+        }
+    }
+
+    /// The lists the kind of `graph` has.
+    pub fn of(graph: &prism_nodes::Graph) -> &'static [PortList] {
+        match graph.kind {
+            prism_nodes::Kind::Subgraph { .. } => &[PortList::Inputs, PortList::Outputs],
+            prism_nodes::Kind::Particle { .. } => &[PortList::Attributes],
+            _ => &[],
+        }
+    }
+
+    /// The list in `kind`, as `name: Type` items.
+    pub fn items(self, kind: &prism_nodes::Kind) -> Option<Vec<(&str, Ty)>> {
+        use prism_nodes::Kind;
+        fn ports(v: &[prism_nodes::SubPort]) -> Vec<(&str, Ty)> {
+            v.iter().map(|p| (p.name.as_str(), p.ty)).collect()
+        }
+        Some(match (self, kind) {
+            (PortList::Inputs, Kind::Subgraph { inputs, .. }) => ports(inputs),
+            (PortList::Outputs, Kind::Subgraph { outputs, .. }) => ports(outputs),
+            (PortList::Attributes, Kind::Particle { attributes, .. }) => ports(attributes),
+            _ => return None,
+        })
+    }
+
+    /// `kind` with this list replaced by `text`, or `None` when the text does not read or the
+    /// kind has no such list.
+    pub fn edit(self, kind: &prism_nodes::Kind, text: &str) -> Option<prism_nodes::Kind> {
+        use prism_nodes::{Kind, SubPort};
+        let new: Vec<SubPort> = parse_named_types(text)?
+            .into_iter()
+            .map(|(name, ty)| SubPort { name, ty })
+            .collect();
+        Some(match (self, kind.clone()) {
+            (PortList::Inputs, Kind::Subgraph { outputs, .. }) => Kind::Subgraph {
+                inputs: new,
+                outputs,
+            },
+            (PortList::Outputs, Kind::Subgraph { inputs, .. }) => Kind::Subgraph {
+                inputs,
+                outputs: new,
+            },
+            (PortList::Attributes, Kind::Particle { layout, .. }) => Kind::Particle {
+                layout,
+                attributes: new,
+            },
+            _ => return None,
+        })
+    }
 }
 
 /// The types a variant can have.
@@ -193,6 +292,17 @@ pub fn edit_property(p: &Property, part: PropertyPart, v: ControlValue) -> Optio
                 *ty = Ty::U32;
                 *default = Lit::U32(keep);
             }
+        }
+        (Property::Global { fields, .. }, PropertyPart::Members, ControlValue::Text(t)) => {
+            let members = parse_named_types(&t)?;
+            // A global's members are scalars and vectors.
+            if members
+                .iter()
+                .any(|(_, ty)| ty.is_texture() || ty.width().is_none())
+            {
+                return None;
+            }
+            *fields = members;
         }
         _ => return None,
     }

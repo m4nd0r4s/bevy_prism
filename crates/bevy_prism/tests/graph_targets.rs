@@ -21,6 +21,8 @@ use prism_test::{
     row_materials,
 };
 
+// The examples format with their own (compact) rustfmt.toml: not this file's business.
+#[rustfmt::skip]
 #[path = "../examples/support/graph_targets.rs"]
 mod graph_targets;
 use graph_targets::{EmbersRef, GraphEmbers, Vignette, VignetteGraph};
