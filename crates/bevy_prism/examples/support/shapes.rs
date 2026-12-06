@@ -93,7 +93,7 @@ fn orient_to_normals(m: &mut Mesh) {
         return;
     };
     let Some(Indices::U32(idx)) = m.indices_mut() else { return };
-    for tri in idx.chunks_exact_mut(3) {
+    for tri in idx.as_chunks_mut::<3>().0 {
         let (a, b, c) = (
             Vec3::from(p[tri[0] as usize]),
             Vec3::from(p[tri[1] as usize]),

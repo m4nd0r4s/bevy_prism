@@ -365,6 +365,9 @@ fn setup(
 // Systems
 // ---------------------------------------------------------------------------------------------
 
+/// The scene's camera, apart from the objects and their players.
+type CameraOnly = (With<ExampleCaptureCamera>, Without<Chunk>, Without<ChunkPlayer>);
+
 /// Writes each object's threshold into its material and its player's instance, and moves them.
 #[allow(clippy::too_many_arguments)]
 fn schedule(
@@ -376,10 +379,7 @@ fn schedule(
     mut materials: ResMut<Assets<DynamicSurfaceMaterial>>,
     mut chunks: Query<(&Chunk, &mut Transform, &mut Visibility), Without<ChunkPlayer>>,
     mut players: Query<(&ChunkPlayer, &mut Transform, &mut VfxPlayer), Without<Chunk>>,
-    mut camera: Single<
-        &mut Transform,
-        (With<ExampleCaptureCamera>, Without<Chunk>, Without<ChunkPlayer>),
-    >,
+    mut camera: Single<&mut Transform, CameraOnly>,
 ) {
     let t = match *mode {
         Mode::Record => rec.t.unwrap_or(0.0),
@@ -491,7 +491,9 @@ fn triangles(mesh: &Mesh) -> Vec<[Vec3; 3]> {
         Some(i) => i.iter().collect(),
         None => (0..p.len()).collect(),
     };
-    idx.chunks_exact(3)
+    idx.as_chunks::<3>()
+        .0
+        .iter()
         .map(|t| [Vec3::from(p[t[0]]), Vec3::from(p[t[1]]), Vec3::from(p[t[2]])])
         .collect()
 }
@@ -670,7 +672,7 @@ fn verify(
         && stats.delivered > 200
         && tally.by_chunk.iter().all(|n| *n > 30)
         && u64::from(tally.total) == stats.delivered
-        && u64::from(stats.delivered) <= u64::from(deaths)
+        && stats.delivered <= u64::from(deaths)
         && sparks_born >= 3 * deaths.saturating_sub(40)
         && sparks_born <= 3 * deaths + 40;
     // (4) The schedule: held, rising, held, falling, and periodic in the loop.

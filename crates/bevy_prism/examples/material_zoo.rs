@@ -9,8 +9,9 @@
 //! | Ice | `ice.pgraph` | two scales of Worley cracks, frost from `fbm`, a deep blue glow inside, `features: [subsurface]` |
 //! | Lava | `lava.pgraph` | a curl-noise current carries the point, `fbm` read at the carried point is the crust, whose threshold breathes; HDR emissive that blooms, a crust that glows where it is thin |
 //!
-//! Each graph is also **converted to code**: `zoo_<name>.wesl` and `zoo_<name>.rs` next to the graphs in
-//! `assets/materials/material_zoo/` are what the editor's *Convert to code* wrote (run
+//! Each graph is also **converted to code**: `zoo_<name>.wesl` next to the graphs in
+//! `assets/materials/material_zoo/` is what the editor's *Convert to code* wrote (it writes a Rust snippet too,
+//! which is not committed) (run
 //! `PRISM_GRAPH_TOUR_CONVERT=1` on `graph_editor`, see `docs/guide/recording.md`), and the screenshots of the
 //! graphs in the editor are `docs/img/v0.7.1/material_zoo-<name>-graph.png`.
 //!
