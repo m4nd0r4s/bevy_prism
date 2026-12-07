@@ -687,6 +687,7 @@ fn on_unused(
 }
 
 /// A click on a row; `Alt` selects the nodes that use it; a double click edits the name.
+#[allow(clippy::too_many_arguments)]
 fn on_row_click(
     ev: On<PointerClick>,
     rows: Query<&BlackboardRow>,
