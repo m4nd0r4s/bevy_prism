@@ -1,0 +1,95 @@
+// spell_arena example: the base of every impact (`ember_impact`, `frost_impact` and `void_impact` inherit it).
+// The VfxPlayer is played where the shield was hit; `normal` (`xyz`) is the shield's outward direction there.
+//
+//   flare    the flash: a big soft disc and a few small ones, swelling fast and burning out
+//   sparks   stretched streaks thrown off the shield; they COLLIDE with the arena (the floor, the pillars:
+//            `collide_layers: 1`), skip across the stone and settle; each one dies into
+//   embers   a SUB-EMITTER (`OnDeathOf`): two lingering embers where every spark died
+// Tracks:
+//   flash    a point light: sharp rise, slow fall (the check measures both)
+//   wave     a shell of the element's color that swells and fades
+//   scorch   a decal on the stone under the hit
+//   shake    camera trauma, and
+//   event    a `VfxEvent` for the game's audio
+(
+    params: {
+        "color": Color(Rgba(1.0, 0.36, 0.06, 1.0)),
+        "color2": Color(Rgba(1.0, 0.85, 0.5, 1.0)),
+        "normal": Vec4(0.0, 1.0, 0.0, 0.0),
+        "scale": Float(1.0),
+    },
+
+    emitters: {
+        "flare": (
+            module: (
+                type: "spell_flare",
+                params: (
+                    size: 4.4, life: 0.42, drift: 1.6, intensity: 3.6,
+                    size_over_life: Smooth([(0.0, 0.25), (0.2, 1.0), (1.0, 1.35)]),
+                    glow: Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (0.2, Rgba(1.0, 1.0, 1.0, 0.75)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]),
+                ),
+            ),
+            capacity: 16, budget: 256,
+            spawn: [Burst(at: 0.0, count: 6)],
+            max_lifetime: 0.5,
+            bounds: None,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "sparks": (
+            module: (
+                type: "spell_sparks",
+                params: (
+                    speed: 11.0, gravity: 14.0, drag: 0.8, glow: 1.5,
+                    heat: Keys([
+                        (0.0, Rgba(3.4, 3.0, 2.4, 1.0)),
+                        (0.35, Rgba(2.0, 1.2, 0.6, 1.0)),
+                        (1.0, Rgba(0.5, 0.2, 0.1, 0.0)),
+                    ]),
+                ),
+            ),
+            capacity: 512, budget: 4096,
+            spawn: [Burst(at: 0.0, count: 170)],
+            max_lifetime: 2.0,
+            bounds: None,
+            collide: [Colliders],
+            collide_layers: 1,
+            response: (bounce: 0.45, friction: 0.3, radius: 0.02),
+            render: Stretched(
+                velocity_scale: 0.05, min_length: 0.1, max_length: 1.6,
+                material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 )),
+            ),
+        ),
+        "embers": (
+            module: (
+                type: "spell_embers",
+                params: (
+                    speed: 0.5, rise: 0.8, life: 1.6, size: 0.06, glow: 2.2,
+                    fade: Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (0.6, Rgba(1.0, 1.0, 1.0, 0.5)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]),
+                ),
+            ),
+            capacity: 1024, budget: 8192,
+            spawn: [OnDeathOf(parent: "sparks", count: 2)],
+            max_lifetime: 3.6,
+            bounds: None,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+    },
+
+    tracks: {
+        "flash": Light(
+            intensity: Keys([(0.0, 0.0), (0.025, 1100000.0), (0.14, 420000.0), (0.5, 90000.0), (1.0, 0.0)]),
+            intensity_scale: Param("scale"), color: Param("color"),
+            range: 16.0, offset: (0.0, 0.4, 0.0), shadows: false,
+        ),
+        "wave": MeshFlash(
+            mesh: Sphere(1.0), color: Param("color"), additive: true,
+            scale: Keys([(0.0, 0.3), (0.35, 2.6)]), alpha: Keys([(0.0, 0.16), (0.35, 0.0)]),
+        ),
+        "scorch": Decal(
+            at: 0.05, size: 3.4, hold: 5.0, fade: 3.0,
+            color: Rgba(0.004, 0.004, 0.006, 0.9), offset: (0.0, -0.9, 0.0),
+        ),
+        "shake": CameraShake(amplitude: 0.42, duration: 0.55, radius: 40.0),
+        "event": Event(name: "SpellImpact"),
+    },
+)

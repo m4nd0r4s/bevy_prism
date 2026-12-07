@@ -1,0 +1,73 @@
+// neon_2d example: an enemy's explosion. `color` is the enemy's hue.
+//   flash   two big soft discs that burn out in a few frames
+//   sparks  fast streaks, thrown out in every direction
+//   shards  slower, longer streaks that hang around: the debris
+//   embers  small slow discs that drift and fade
+(
+    params: {
+        "color": Color(Rgba(1.0, 0.1, 0.65, 1.0)),
+        "color2": Color(Rgba(1.0, 0.9, 0.95, 1.0)),
+        "dir": Vec4(0.0, 0.0, 0.0, 0.0),
+    },
+    emitters: {
+        "flash": (
+            module: (
+                type: "neon_flash",
+                params: (
+                    size: 330.0, life: 0.3, intensity: 3.2,
+                    size_over_life: Smooth([(0.0, 0.3), (0.25, 1.0), (1.0, 1.3)]),
+                    glow: Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (0.3, Rgba(1.0, 1.0, 1.0, 0.6)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]),
+                ),
+            ),
+            capacity: 8, budget: 128,
+            spawn: [Burst(at: 0.0, count: 2)],
+            max_lifetime: 0.4, bounds: None, stats: true,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "sparks": (
+            module: (
+                type: "neon_spark",
+                params: (
+                    speed: 950.0, life: 0.6, size: 10.0, drag: 3.2, bias: 0.0, radius: 6.0,
+                    heat: Keys([(0.0, Rgba(4.0, 4.0, 4.0, 1.0)), (0.3, Rgba(2.2, 2.2, 2.2, 1.0)), (1.0, Rgba(0.4, 0.4, 0.4, 0.0))]),
+                ),
+            ),
+            capacity: 256, budget: 2048,
+            spawn: [Burst(at: 0.0, count: 90)],
+            max_lifetime: 1.2, bounds: None, stats: true,
+            render: Stretched(
+                velocity_scale: 0.05, min_length: 10.0, max_length: 90.0,
+                material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 )),
+            ),
+        ),
+        "shards": (
+            module: (
+                type: "neon_spark",
+                params: (
+                    speed: 400.0, life: 1.1, size: 8.0, drag: 1.3, bias: 0.0, radius: 4.0,
+                    heat: Keys([(0.0, Rgba(2.4, 2.4, 2.4, 1.0)), (0.5, Rgba(1.6, 1.6, 1.6, 0.9)), (1.0, Rgba(0.3, 0.3, 0.3, 0.0))]),
+                ),
+            ),
+            capacity: 64, budget: 512,
+            spawn: [Burst(at: 0.0, count: 18)],
+            max_lifetime: 2.4, bounds: None, stats: true,
+            render: Stretched(
+                velocity_scale: 0.12, min_length: 18.0, max_length: 70.0,
+                material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 )),
+            ),
+        ),
+        "embers": (
+            module: (
+                type: "neon_jet",
+                params: (
+                    speed: 90.0, spread: 160.0, life: 1.1, size: 12.0,
+                    fade: Keys([(0.0, Rgba(2.0, 2.0, 2.0, 1.0)), (0.5, Rgba(0.8, 0.8, 0.8, 0.6)), (1.0, Rgba(0.0, 0.0, 0.0, 0.0))]),
+                ),
+            ),
+            capacity: 64, budget: 512,
+            spawn: [Burst(at: 0.0, count: 22)],
+            max_lifetime: 2.2, bounds: None, stats: true,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+    },
+)

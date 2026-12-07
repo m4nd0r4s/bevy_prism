@@ -1,0 +1,41 @@
+// neon_2d example: a bullet hitting an enemy: a small flash and a fan of short sparks thrown back toward the
+// player (`dir`, the instance's third parameter, points where the bullet came from).
+(
+    params: {
+        "color": Color(Rgba(1.0, 0.1, 0.65, 1.0)),
+        "color2": Color(Rgba(1.0, 0.9, 0.95, 1.0)),
+        "dir": Vec4(-1.0, 0.0, 0.0, 0.0),
+    },
+    emitters: {
+        "flash": (
+            module: (
+                type: "neon_flash",
+                params: (
+                    size: 120.0, life: 0.16, intensity: 3.0,
+                    size_over_life: Smooth([(0.0, 0.4), (0.3, 1.0), (1.0, 1.2)]),
+                    glow: Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]),
+                ),
+            ),
+            capacity: 16, budget: 256,
+            spawn: [Burst(at: 0.0, count: 1)],
+            max_lifetime: 0.3, bounds: None, stats: true,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "sparks": (
+            module: (
+                type: "neon_spark",
+                params: (
+                    speed: 520.0, life: 0.32, size: 5.0, drag: 3.0, bias: 1.4, radius: 3.0,
+                    heat: Keys([(0.0, Rgba(4.0, 4.0, 4.0, 1.0)), (0.4, Rgba(2.0, 2.0, 2.0, 1.0)), (1.0, Rgba(0.3, 0.3, 0.3, 0.0))]),
+                ),
+            ),
+            capacity: 64, budget: 1024,
+            spawn: [Burst(at: 0.0, count: 16)],
+            max_lifetime: 0.8, bounds: None, stats: true,
+            render: Stretched(
+                velocity_scale: 0.05, min_length: 8.0, max_length: 50.0,
+                material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 )),
+            ),
+        ),
+    },
+)

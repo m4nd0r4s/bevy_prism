@@ -1,0 +1,17 @@
+// spell_arena example: Frost Lance, a thin, fast blue-white needle with a long clean tail.
+(
+    inherits: "vfx/spells/bolt.vfx.ron",
+    params: {
+        "color": Color(Rgba(0.1, 0.6, 1.0, 1.0)),
+        "color2": Color(Rgba(0.75, 0.95, 1.0, 1.0)),
+    },
+    emitters: {
+        "core": (module: (params: (size: 0.22))),
+        "halo": (module: (params: (size: 0.8))),
+        "trail": (module: (params: (life: 0.7, width: 0.1, swirl: 0.5))),
+        "motes": (spawn: [PerMeter(per_meter: 5.0)]),
+    },
+    tracks: {
+        "light": Light(intensity: Constant(50000.0)),
+    },
+)

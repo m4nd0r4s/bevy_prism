@@ -31,8 +31,8 @@
 #
 # Size: each file is held to --max-mb (4 MB by default). VP9 is a constrained-quality encode (CRF
 # with an average-bitrate cap derived from the budget); H.264 is CRF under a VBV cap. If a file
-# comes out bigger the cap is lowered in proportion to the overshoot and only the second pass (or
-# the x264 run) repeats. After 4 tries a 1280x720 variant (loop-720.webm/.mp4) is written as well.
+# comes out bigger the cap is lowered in proportion to the overshoot and the CRF raised, and only the
+# second pass (or the x264 run) repeats. After 4 tries a 1280x720 variant (loop-720.webm/.mp4) is written as well.
 #
 # Only with --website does the script write outside the repo's own folders: it copies the three
 # files to website/public/media/<example>/<example>.{webm,mp4,jpg}, the names prismData.ts expects.
@@ -158,7 +158,10 @@ encode() {
       # The size follows the cap roughly proportionally: aim 4% under the budget instead of
       # stepping down blindly (one retry is usually enough).
       cap=$((cap * limit_bytes * 94 / 100 / size))
-      echo "  webm $size bytes is over budget: retrying with a cap of ${cap} kbps"
+      # The cap alone does not bind on very noisy frames (the quality floor of CRF mode wins): a
+      # higher CRF on each retry does.
+      crf=$((crf + 3))
+      echo "  webm $size bytes is over budget: retrying with crf $crf and a cap of ${cap} kbps"
     done
   }
 
@@ -202,7 +205,7 @@ for ex in "${EXAMPLES[@]}"; do
     rm -rf "$frames"
     (cd "$ROOT" && BEVY_ASSET_ROOT=crates/bevy_prism PRISM_NO_VSYNC=1 PRISM_RECORD="$SECS" \
       PRISM_RECORD_DIR="$frames" ${SIZE:+PRISM_RECORD_SIZE="$SIZE"} \
-      "target/release/examples/$ex" 2>&1 | grep -E "^(record|FAIL|PASS)|panicked|ERROR" || true)
+      "${CARGO_TARGET_DIR:-target}/release/examples/$ex" 2>&1 | grep -E "^(record|FAIL|PASS)|panicked|ERROR" || true)
   fi
   [ -f "$frames/record.env" ] || { echo "no $frames/record.env: the recording did not finish" >&2; exit 1; }
   # shellcheck disable=SC1091

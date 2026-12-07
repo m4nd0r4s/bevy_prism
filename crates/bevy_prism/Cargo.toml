@@ -134,6 +134,24 @@ required-features = ["assets"]
 name = "graph_lights"
 required-features = ["assets"]
 
+# Showcase (prism-cdw.5): one scene, the light model switched live between `Lit`, Toon, painterly and
+# pencil hatching, the last three authored as light nodes. Its caption is bevy_ui text.
+[[example]]
+name = "four_styles"
+required-features = ["inspector"]
+
+# Showcase (prism-cdw.11): five shader-graph materials on five pedestals (hologram, force field, glass,
+# ice, lava), their graphs and their converted code.
+[[example]]
+name = "material_zoo"
+required-features = ["assets"]
+
+# Showcase (prism-cdw.8): three objects dissolve with a graph material whose threshold is driven over time,
+# and throw embers from their own mesh surface (`#[mesh_sampler]`), with typed events and a sub-emitter.
+[[example]]
+name = "dissolve"
+required-features = ["assets"]
+
 # Phase 6: the post target: a typed `PostProcessMaterial` whose `post()` is a graph.
 [[example]]
 name = "graph_post"
@@ -165,4 +183,10 @@ required-features = ["2d", "assets"]
 # Phase 5: 2D demo (sprites, background and 2D post-processing).
 [[example]]
 name = "sprite_game"
+required-features = ["2d"]
+
+# Showcase: a vector-style 2D shooter vignette (SpriteSurface, a 2D background material, particles under an
+# orthographic camera, bloom and a CRT).
+[[example]]
+name = "neon_2d"
 required-features = ["2d"]

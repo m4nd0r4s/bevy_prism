@@ -14,6 +14,8 @@
 //!   reads both with `wind(pos, vel, time)`.
 //! - **A collider** (`ParticleCollider::sphere`) is the hard guarantee: agents bounce off it.
 //!
+//! Look (prism-cdw.16): a teal twilight with stars, a glossy slate floor (`support/look.rs`), fog.
+//!
 //! Check (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step), reading the particles back:
 //! 1. **neighbours are found**: the mean number of neighbours an agent sees (its `seen` attribute);
 //! 2. **no agent is inside the sphere**, at three moments, while agents do come close to it;
@@ -32,6 +34,9 @@ use bevy_prism::example::{
 use bevy_prism::particles::types::ParticleCore;
 use bevy_prism::particles::{Collide, ParticleEmitterState, Spawn};
 use bevy_prism::prelude::*;
+
+#[path = "support/look.rs"]
+mod look;
 
 /// An agent: a standard particle plus the way it faces and how many neighbours it sees.
 #[derive(ParticleLayout, Clone, Copy)]
@@ -123,7 +128,10 @@ fn main() -> AppExit {
     .init_resource::<Script>()
     .add_vfx_module::<Swarm>()
     .add_systems(Startup, setup)
+    .add_surface_material::<look::SkyDome>()
+    .add_surface_material::<look::Ground>()
     .add_systems(Update, (drive, read_back, verify).chain())
+    .add_systems(Update, look::sky_follow)
     .insert_resource(record_preset())
     .run()
 }
@@ -140,7 +148,36 @@ fn setup(
     mut swarms: ResMut<Assets<Swarm>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut std_mat: ResMut<Assets<StdParticleMaterial>>,
+    mut grounds: ResMut<Assets<look::Ground>>,
+    mut skies: ResMut<Assets<look::SkyDome>>,
 ) {
+    // The look: a teal twilight with stars, and a glossy slate floor under the flock.
+    look::spawn_sky(
+        &mut commands,
+        &mut meshes,
+        &mut skies,
+        look::SkyDome::backdrop(
+            LinearRgba::rgb(0.03, 0.14, 0.18),
+            LinearRgba::rgb(0.002, 0.009, 0.03),
+            LinearRgba::rgb(0.3, 0.8, 1.0),
+            Vec3::new(0.25, 0.14, -0.95),
+            0.8,
+            0.35,
+        ),
+    );
+    let floor = look::spawn_ground(
+        &mut commands,
+        &mut meshes,
+        &mut grounds,
+        look::Ground::paving(
+            LinearRgba::rgb(0.012, 0.03, 0.04),
+            LinearRgba::rgb(0.025, 0.05, 0.06),
+            0.35,
+            0.55,
+        ),
+        240.0,
+    );
+    commands.entity(floor).insert(Transform::from_xyz(0.0, -3.0, 0.0));
     let material =
         std_mat.add(StdParticleMaterial::default().with_lighting(ParticleLighting::Lit {
             ambient: LinearRgba::gray(0.55),
@@ -210,15 +247,6 @@ fn setup(
         },
     ));
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(90.0, 90.0))),
-        MeshMaterial3d(mats.add(StandardMaterial {
-            base_color: Color::srgb(0.03, 0.05, 0.06),
-            perceptual_roughness: 0.4,
-            ..default()
-        })),
-        Transform::from_xyz(0.0, -3.0, 0.0),
-    ));
-    commands.spawn((
         DirectionalLight { illuminance: 3500.0, color: Color::srgb(0.9, 0.95, 1.0), ..default() },
         Transform::from_xyz(5.0, 12.0, 8.0).looking_at(OBSTACLE, Vec3::Y),
     ));
@@ -226,6 +254,11 @@ fn setup(
         Camera3d::default(),
         ExampleCaptureCamera,
         Msaa::Off,
+        DistanceFog {
+            color: Color::srgb(0.13, 0.36, 0.44),
+            falloff: FogFalloff::Exponential { density: 0.011 },
+            ..default()
+        },
         Transform::from_xyz(0.0, 9.0, 27.0).looking_at(OBSTACLE + Vec3::Y * 0.5, Vec3::Y),
     ));
 }

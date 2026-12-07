@@ -53,8 +53,10 @@ inspector particle_curves 1
 inspector vfx_inspector 1
 inspector graph_editor 1
 inspector graph_basics 1
+inspector four_styles 0
 2d material2d 0
 2d sprite_game 0
+2d neon_2d 0
 inspector-2d material2d 1
 inspector-2d vfx_inspector 1
 "
@@ -211,6 +213,12 @@ example_iters() {  # name check
     graph_editor:1) echo 4800;;
     graph_basics:1) echo 1800;;
     physarum:*) echo 300;;
+    storm_coast:*|firefly_meadow:*) echo 600;;
+    four_styles:*) echo 400;;
+    material_zoo:*) echo 500;;
+    dissolve:*) echo 900;;
+    spell_arena:*) echo 1200;;
+    neon_2d:*) echo 1000;;
     rock:*|grass:*|material_lab:*|graph_rock:*|graph_water:*) echo 600;;
     *) echo 200;;
   esac

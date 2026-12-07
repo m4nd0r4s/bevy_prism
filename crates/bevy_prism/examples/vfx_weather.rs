@@ -21,6 +21,8 @@
 //!   is `ParticleCollision::sticking()`): the roof, the crates and the boulder turn white. A second
 //!   emitter set (`snow`) plays alongside the rain.
 //!
+//! Look (prism-cdw.16): a blue hour under heavy cloud, wet cobbles with puddles (`support/look.rs`), fog.
+//!
 //! Check (`PRISM_EXIT_AFTER=200`, fixed 1/60 s step), by counters and by reading the rain back:
 //! 1. **collisions spawn splashes**: the rain's collision counter is large and the splash type
 //!    spawned three droplets per collision (within the readback skew);
@@ -49,6 +51,9 @@ use bevy_prism::material::Blend;
 use bevy_prism::particles::types::ParticleCore;
 use bevy_prism::particles::{Collide, ParticleEvent, Spawn};
 use bevy_prism::prelude::*;
+
+#[path = "support/look.rs"]
+mod look;
 
 static RAIN: EmitterType = EmitterType::new("rain");
 static SPLASH: EmitterType = EmitterType::new("splash");
@@ -207,6 +212,14 @@ fn main() -> AppExit {
     .add_vfx_module::<Rain>()
     .add_vfx_module::<Splash>()
     .add_vfx_module::<Snow>()
+    .add_surface_material::<look::SkyDome>()
+    .add_surface_material::<look::Ground>()
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.5, 0.6, 0.95),
+        brightness: 90.0,
+        ..default()
+    })
+    .add_systems(Update, look::sky_follow)
     .add_systems(Startup, (setup, scene))
     .add_systems(
         Update,
@@ -340,15 +353,36 @@ fn scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut grounds: ResMut<Assets<look::Ground>>,
+    mut skies: ResMut<Assets<look::SkyDome>>,
 ) {
+    // The look: a blue hour under heavy cloud, and wet cobbles with puddles for the rain to land in.
+    look::spawn_sky(
+        &mut commands,
+        &mut meshes,
+        &mut skies,
+        look::SkyDome::backdrop(
+            LinearRgba::rgb(0.03, 0.045, 0.07),
+            LinearRgba::rgb(0.003, 0.005, 0.011),
+            LinearRgba::rgb(0.2, 0.28, 0.5),
+            Vec3::new(0.3, 0.12, -0.9),
+            0.0,
+            0.9,
+        ),
+    );
     let matte = |c: Color, rough: f32| StandardMaterial {
         base_color: c,
         perceptual_roughness: rough,
         ..default()
     };
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(80.0, 80.0))),
-        MeshMaterial3d(mats.add(matte(Color::srgb(0.07, 0.085, 0.11), 0.18))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(200.0, 200.0))),
+        MeshMaterial3d(grounds.add(look::Ground::paving(
+            LinearRgba::rgb(0.03, 0.034, 0.042),
+            LinearRgba::rgb(0.06, 0.06, 0.066),
+            0.45,
+            0.6,
+        ))),
         ParticleCollider::plane().with_tag(TAG_GROUND),
     ));
     // The shed: a roof on four posts, with a back wall.
@@ -435,8 +469,8 @@ fn scene(
         // High enough to see the roof's top face, where the snow collects.
         Transform::from_xyz(1.0, 5.2, 12.5).looking_at(Vec3::new(0.0, 2.2, 0.0), Vec3::Y),
         DistanceFog {
-            color: Color::srgb(0.03, 0.04, 0.08),
-            falloff: FogFalloff::Exponential { density: 0.028 },
+            color: Color::srgb(0.19, 0.23, 0.3),
+            falloff: FogFalloff::Exponential { density: 0.02 },
             ..default()
         },
     ));
@@ -640,7 +674,7 @@ fn verify(
 /// What `PRISM_RECORD` (`scripts/record.sh`) records of this example: the loop, the warm-up and the
 /// camera path. It does nothing outside recording.
 fn record_preset() -> RecordPreset {
-    RecordPreset::new(8.0).warmup(3.0).xfade(1.5).bloom(0.15).orbit(
+    RecordPreset::new(8.0).warmup(3.0).xfade(1.5).bloom(0.15).out_fps(30).orbit(
         Vec3::new(0.0, 2.2, 0.0),
         12.5,
         3.0,

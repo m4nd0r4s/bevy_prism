@@ -72,7 +72,8 @@ pub struct EditorScript {
 impl EditorScript {
     pub fn from_env() -> Self {
         Self {
-            enabled: std::env::var("PRISM_INSPECTOR_CHECK").is_ok_and(|v| v == "1"),
+            enabled: std::env::var("PRISM_INSPECTOR_CHECK").is_ok_and(|v| v == "1")
+                || tour().is_some(),
             ..default()
         }
     }
@@ -348,7 +349,166 @@ fn edge(world: &World, node: &str, port: &str) -> Option<String> {
     }
 }
 
+/// One graph of the tour: the file, the screenshot's name, the nodes of a closer look
+/// (`<name>-detail.png`) and the node whose value the Nodes tab's sphere shows (`<name>-preview.png`).
+struct Stop {
+    path: String,
+    name: String,
+    detail: Vec<String>,
+    preview: Option<String>,
+}
+
+/// `PRISM_GRAPH_TOUR="materials/a.pgraph=a-graph=n1+n2=node,materials/b.pgraph=b-graph"` (with
+/// `PRISM_INSPECTOR_SHOTS=<folder>`): the script opens each graph in the canvas with its thumbnails
+/// on, frames all of it and saves the window as `<folder>/<name>.png`, then (when the third field
+/// lists nodes) frames those and saves `<name>-detail.png`, then (fourth field) previews that
+/// node on the tab's sphere and saves `<name>-preview.png`, instead of the usual checks.
+/// `PRISM_GRAPH_TOUR_CONVERT=1` also presses **Convert to code** on each graph, writing
+/// `<graph>.wesl` and `<graph>.rs` into the assets folder next to it (`BEVY_ASSET_ROOT/assets`).
+/// `PRISM_GRAPH_TOUR_WAIT=<frames>` (default 200) is how long a graph's thumbnails get.
+fn tour() -> Option<Vec<Stop>> {
+    let v = std::env::var("PRISM_GRAPH_TOUR").ok()?;
+    Some(
+        v.split(',')
+            .filter(|e| e.contains('='))
+            .map(|e| {
+                let mut f = e.splitn(4, '=').map(str::trim);
+                Stop {
+                    path: f.next().unwrap_or_default().to_string(),
+                    name: f.next().unwrap_or_default().to_string(),
+                    detail: f
+                        .next()
+                        .map(|d| d.split('+').filter(|n| !n.is_empty()).map(String::from).collect())
+                        .unwrap_or_default(),
+                    preview: f.next().filter(|n| !n.is_empty()).map(String::from),
+                }
+            })
+            .collect(),
+    )
+}
+
+fn build_tour(s: &mut EditorScript, graphs: Vec<Stop>) {
+    let wait: u32 =
+        std::env::var("PRISM_GRAPH_TOUR_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+    let convert = std::env::var("PRISM_GRAPH_TOUR_CONVERT").is_ok_and(|v| v == "1");
+    let mut add = |wait: u32, f: Step| s.steps.push_back((wait, f));
+    add(
+        4,
+        Box::new(|w| {
+            w.write_message(InspectorUiCommand::Show(Panel::Nodes));
+        }),
+    );
+    add(
+        10,
+        Box::new(|w| {
+            w.write_message(NodesUiCommand::OpenCanvas);
+            w.write_message(PreviewCommand::SetEnabled(true));
+        }),
+    );
+    for stop in graphs {
+        let (path, name) = (stop.path.clone(), stop.name.clone());
+        add(
+            6,
+            Box::new(move |w| {
+                w.write_message(NodesPanelCommand::Open { path: path.clone() });
+            }),
+        );
+        add(
+            20,
+            Box::new(|w| {
+                if let Some(v) = viewport(w)
+                    && let Some(mut c) = w.get_mut::<NodeCanvas>(v)
+                {
+                    c.request_frame_all();
+                }
+            }),
+        );
+        let n = name.clone();
+        add(
+            wait,
+            Box::new(move |w| {
+                let (tiles, nodes) = {
+                    let p = w.resource::<GraphPreviews>();
+                    let n =
+                        w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.nodes.len());
+                    (p.tiles().len(), n)
+                };
+                with_script(w, |s, _| {
+                    s.notes.push(format!("{n}: {nodes} nodes, {tiles} thumbnails"));
+                });
+                shot(w, &n);
+            }),
+        );
+        if !stop.detail.is_empty() {
+            let (nodes, n) = (stop.detail.clone(), name.clone());
+            add(
+                4,
+                Box::new(move |w| {
+                    if let Some(v) = viewport(w)
+                        && let Some(mut c) = w.get_mut::<NodeCanvas>(v)
+                    {
+                        c.request_frame_nodes(nodes.clone());
+                    }
+                }),
+            );
+            add(
+                wait / 2,
+                Box::new(move |w| {
+                    shot(w, &format!("{n}-detail"));
+                }),
+            );
+        }
+        if let Some(node) = stop.preview.clone() {
+            let n = name.clone();
+            add(
+                4,
+                Box::new(move |w| {
+                    w.write_message(PreviewCommand::PreviewNode { node: Some(node.clone()) });
+                    scroll_tab(w, 100_000.0);
+                }),
+            );
+            add(
+                120,
+                Box::new(move |w| {
+                    shot(w, &format!("{n}-preview"));
+                    w.write_message(PreviewCommand::PreviewNode { node: None });
+                    scroll_tab(w, 0.0);
+                }),
+            );
+        }
+        if convert {
+            add(
+                8,
+                Box::new(|w| {
+                    let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+                    let root = std::path::Path::new(&root).join("assets");
+                    w.insert_resource(bevy_prism::asset::MatSaveStore(std::sync::Arc::new(
+                        bevy_prism::asset::save::FileStore { root },
+                    )));
+                    w.write_message(NodesPanelCommand::ConvertToCode { name: None });
+                }),
+            );
+            add(30, Box::new(|_| {}));
+        }
+    }
+    add(
+        8,
+        Box::new(|w| {
+            tap(w, KeyCode::Escape, Key::Escape);
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            with_script(w, |s, _| s.done = true);
+        }),
+    );
+}
+
 fn build(s: &mut EditorScript) {
+    if let Some(graphs) = tour() {
+        return build_tour(s, graphs);
+    }
     let mut add = |wait: u32, f: Step| s.steps.push_back((wait, f));
     // The thumbnails have their own steps at the end: the earlier ones draw the compact boxes.
     add(

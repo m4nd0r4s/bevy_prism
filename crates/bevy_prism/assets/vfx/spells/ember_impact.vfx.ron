@@ -1,0 +1,7 @@
+// spell_arena example: an Ember Bolt landing. The base's own colors; a heavy gout of orange sparks.
+(
+    inherits: "vfx/spells/impact.vfx.ron",
+    emitters: {
+        "sparks": (spawn: [Burst(at: 0.0, count: 190)]),
+    },
+)

@@ -95,7 +95,7 @@ Graph(
 
 ## 3. What a graph can do
 
-**Nodes.** The compiler knows 100 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 318 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
+**Nodes.** The compiler knows 100 **intrinsics**, written as operators and builtins (no call), and every annotated function of the WESL libraries is a **library node** (`Call("bevy_prism::noise::fbm3")`): 328 nodes in all, listed by category with their ports in [`shader-graph-nodes.md`](shader-graph-nodes.md). The basic set of proposal §2.4.1 is complete:
 
 | Group | Nodes |
 |---|---|

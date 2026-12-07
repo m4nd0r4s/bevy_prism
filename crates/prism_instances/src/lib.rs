@@ -48,8 +48,9 @@
 //! - **Culling:** instances do **not** go through Bevy's frustum culling (the entity requires
 //!   `NoFrustumCulling`; the mesh AABB says nothing about where the instances are). Culling
 //!   happens on the GPU: a user kernel compacts the visible instances and writes the
-//!   `instance_count` (see `tests/gpu_instances.rs`). The entity's visibility (`Visibility`) is
-//!   respected; `RenderLayers` is not.
+//!   `instance_count` (see `tests/gpu_instances.rs`). The entity's visibility (`Visibility`) and
+//!   its `RenderLayers` are respected: a camera (or a light's shadow view) draws only the
+//!   entities on a layer it renders (prism-3xc.27).
 //!
 //! # Surface materials (Phase 3)
 //!

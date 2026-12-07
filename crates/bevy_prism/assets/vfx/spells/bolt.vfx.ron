@@ -1,0 +1,110 @@
+// spell_arena example: the base of every projectile (`ember_bolt`, `frost_lance` and `void_orb` inherit it and
+// change a handful of numbers). The VfxPlayer sits on the projectile entity, which the example moves every
+// frame; the player's transform is the projectile's, and the example writes its velocity into the `dir`
+// parameter (unit direction in `xyz`, speed in `w`).
+//
+// Parameters (declaration order is the slot order, `in.instance.params[i]` in the modules):
+//   color  [0]  the element's hue (HDR): the trail and the sparks
+//   color2 [1]  the hot center: the core and the shards
+//   dir    [2]  where the projectile is going and how fast
+//   scale  [3]  a size knob (the shards' `size`, the light)
+//
+// What it is made of:
+//   core, halo  soft HDR discs on the path: the glowing head
+//   shards      stretched streaks that ride on the head and are also its hit detection: they collide with the
+//               casters' shield spheres (`collide_layers: 2`), and the module's `on_collide` writes a typed
+//               `SpellHit` event to the CPU (`events`) and dies (`response.kill`)
+//   trail       a ribbon, one point per 2.8 cm of flight, that frays in a curl noise and tapers
+//   motes       sparks shed along the way
+//   light       a point light that rides with the projectile
+(
+    params: {
+        "color": Color(Rgba(1.0, 0.36, 0.06, 1.0)),
+        "color2": Color(Rgba(1.0, 0.85, 0.5, 1.0)),
+        "dir": Vec4(1.0, 0.0, 0.0, 10.0),
+        "scale": Float(1.0),
+    },
+
+    emitters: {
+        "core": (
+            module: (
+                type: "spell_core",
+                params: ( life: 0.06, size: 0.3, glow: 7.0, white: 0.85 ),
+            ),
+            capacity: 256, budget: 2048,
+            spawn: [Rate(per_second: 360.0)],
+            max_lifetime: 0.1,
+            bounds: None,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "halo": (
+            module: (
+                type: "spell_core",
+                params: ( life: 0.09, size: 1.15, glow: 0.55, white: 0.1 ),
+            ),
+            capacity: 256, budget: 2048,
+            spawn: [Rate(per_second: 240.0)],
+            max_lifetime: 0.12,
+            bounds: None,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "shards": (
+            module: (
+                type: "spell_bolt",
+                params: (
+                    radius: 0.05, lead: 0.35, spread: 1.6, life: 0.22, size: 0.075, glow: 5.0,
+                    heat: Keys([(0.0, Rgba(1.0, 1.0, 1.0, 1.0)), (0.7, Rgba(1.0, 1.0, 1.0, 0.8)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]),
+                ),
+            ),
+            capacity: 512, budget: 4096,
+            spawn: [Rate(per_second: 150.0)],
+            max_lifetime: 0.5,
+            bounds: None,
+            collide: [Colliders],
+            collide_layers: 2,
+            response: (kill: true, event_speed: 0.0),
+            events: ["SpellHit"],
+            event_capacity: 1024,
+            render: Stretched(
+                velocity_scale: 0.03, min_length: 0.18, max_length: 0.9,
+                material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 )),
+            ),
+        ),
+        "trail": (
+            module: (
+                type: "spell_trail",
+                params: (
+                    life: 0.5, width: 0.2, swirl: 1.7,
+                    size_over_life: Smooth([(0.0, 1.0), (0.2, 0.7), (1.0, 0.0)]),
+                    fade: Keys([(0.0, Rgba(4.5, 4.5, 4.5, 1.0)), (0.12, Rgba(1.5, 1.5, 1.5, 0.9)), (0.45, Rgba(0.35, 0.35, 0.35, 0.5)), (1.0, Rgba(0.0, 0.0, 0.0, 0.0))]),
+                ),
+            ),
+            capacity: 768, budget: 6144,
+            spawn: [PerMeter(per_meter: 36.0)],
+            max_lifetime: 0.7,
+            bounds: None,
+            render: Ribbon(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+        "motes": (
+            module: (
+                type: "spell_mote",
+                params: (
+                    life: 1.0, size: 0.07, speed: 0.9, rise: 0.4,
+                    fade: Keys([(0.0, Rgba(3.0, 3.0, 3.0, 1.0)), (0.5, Rgba(1.0, 1.0, 1.0, 0.6)), (1.0, Rgba(0.1, 0.1, 0.1, 0.0))]),
+                ),
+            ),
+            capacity: 512, budget: 4096,
+            spawn: [PerMeter(per_meter: 9.0)],
+            max_lifetime: 1.6,
+            bounds: None,
+            render: Billboard(material: (type: "std_particle_material", blend: Additive, params: ( emissive_scale: 1.0 ))),
+        ),
+    },
+
+    tracks: {
+        "light": Light(
+            intensity: Constant(60000.0), duration: 100.0,
+            color: Param("color"), range: 7.0, shadows: false,
+        ),
+    },
+)

@@ -115,3 +115,21 @@ cross-fade zone (the first `xfade` seconds and the ones past `loop_secs`).
 `PRISM_SCREENSHOT=file.png PRISM_EXIT_AFTER=N cargo run --release -p bevy_prism --example <name>`
 saves frame `N` of the offscreen capture camera (the examples with an `ExampleCaptureCamera`; it is
 independent of the display). The v0.7.1 showcase screenshots are in `docs/img/v0.7.1/`.
+
+## Screenshots of the graphs in the editor, and Convert to code
+
+The graph demos (`four_styles`, `material_zoo`, `dissolve`) show their graphs next to the render. The recording
+captures the scene camera only, so the editor is shown as stills: `graph_editor` can tour any graphs.
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR_CHECK=1 PRISM_INSPECTOR=Nodes PRISM_EXIT_AFTER=6000 \
+PRISM_INSPECTOR_SHOTS=docs/img/v0.7.1 PRISM_GRAPH_TOUR_CONVERT=1 \
+PRISM_GRAPH_TOUR="materials/material_zoo/lava.pgraph=material_zoo-lava-graph=flow+n1+crust_m+heat+lava+emit" \
+  cargo run --release -p bevy_prism --features inspector --example graph_editor
+```
+
+`PRISM_GRAPH_TOUR` is a comma list of `path=name[=node+node..]`: the graph is opened in the canvas with its
+thumbnails on, the window is saved as `<name>.png`, and the listed nodes are framed for `<name>-detail.png`.
+`PRISM_GRAPH_TOUR_CONVERT=1` presses **Convert to code** on each graph (`<graph name>.wesl` and `.rs` land next to
+the graph, in `crates/bevy_prism/assets`), and `PRISM_GRAPH_TOUR_WAIT=<frames>` (default 200) gives a heavy graph's
+thumbnails longer. A light graph opened on its own has no thumbnails (prism-c9z.83).

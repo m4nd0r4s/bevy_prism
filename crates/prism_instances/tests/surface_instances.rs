@@ -14,9 +14,14 @@
 //! - **Per view (prism-aov.26/.41):** `GpuInstances::per_view` + a `#[view(info)]` kernel that
 //!   writes the list of each view's slot. With `RunInShadowViews` = 5 entities with shadows;
 //!   without it, the shadows disappear (only the camera has a list).
+//! - **Render layers (prism-3xc.27):** an instanced entity on a layer the camera does not render
+//!   (and the lights, whose shadow views carry the light's layers) is not drawn, in the built-in
+//!   material's path and in the surface material's. Before the fix every view drew every
+//!   instanced entity, so a presentation camera on its own layer drew the whole scene again.
 //!
 //!   cargo test -p prism_instances --test surface_instances
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
@@ -102,6 +107,12 @@ enum Draw {
     FixedNoShadow,
     /// `GpuInstances::per_view` + `FillSlots` (with or without `RunInShadowViews`).
     PerView { shadow_views: bool },
+    /// Nothing (the empty scene).
+    Nothing,
+    /// Like `Fixed`, on `RenderLayers` layer 1 (the camera and the lights render layer 0).
+    FixedOnLayer1,
+    /// `GpuInstances` with the built-in material (no `InstancedMaterial`), unlit, on layer 0 or 1.
+    Builtin { layer1: bool },
 }
 
 fn setup(gpu: &mut GpuTestContext) {
@@ -120,6 +131,14 @@ fn render_with(gpu: &mut GpuTestContext, draw: Draw, settings: &PreviewSettings)
     let placements = gpu.buffer(PLACEMENTS.to_vec());
     let colors = gpu.buffer(COLORS.to_vec());
     let args = gpu.buffer(vec![0u32; 5]);
+    // The built-in material's instances (`Draw::Builtin`).
+    let transforms = gpu.buffer(
+        PLACEMENTS
+            .iter()
+            .zip(COLORS)
+            .map(|(p, c)| InstanceTransform::new(p.truncate(), 1.0, LinearRgba::from_vec4(c)))
+            .collect::<Vec<_>>(),
+    );
     let per_view = matches!(draw, Draw::PerView { .. }).then(|| {
         (
             gpu.buffer(vec![Vec4::ZERO; SLOTS * CAP]),
@@ -187,6 +206,27 @@ fn render_with(gpu: &mut GpuTestContext, draw: Draw, settings: &PreviewSettings)
                     InstancedMaterial::new(mat),
                     Transform::IDENTITY,
                 ));
+            }
+            Draw::Nothing => {}
+            Draw::FixedOnLayer1 => {
+                world.spawn((
+                    sphere,
+                    GpuInstances::count(&placements, PLACEMENTS.len() as u32),
+                    InstancedMaterial::new(mat),
+                    RenderLayers::layer(1),
+                    Transform::IDENTITY,
+                ));
+            }
+            Draw::Builtin { layer1 } => {
+                let mut e = world.spawn((
+                    sphere,
+                    GpuInstances::count(&transforms, PLACEMENTS.len() as u32),
+                    GpuInstanceMaterial::unlit(),
+                    Transform::IDENTITY,
+                ));
+                if layer1 {
+                    e.insert(RenderLayers::layer(1));
+                }
             }
             Draw::Indirect(count) => {
                 world.spawn((
@@ -382,5 +422,49 @@ fn gpu_written_count_is_respected(gpu: &mut GpuTestContext) {
         &five,
         &all,
         Tolerance::PRISM_VS_STANDARD,
+    );
+}
+
+/// prism-3xc.27: a `GpuInstances` entity with a surface material honours `RenderLayers` like any
+/// mesh (the offscreen presentation camera of the examples renders layer 31 only and must not
+/// draw the scene again): main pass, prepass and shadow views.
+#[prism_test]
+fn surface_instances_respect_render_layers(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let empty = render(gpu, Draw::Nothing);
+    // Control: on the camera's layer it draws something.
+    let surface = render(gpu, Draw::Fixed);
+    gpu.assert_images_differ("layers_control_surface", &empty, &surface);
+    // On layer 1: neither the camera (layer 0) nor the lights (shadow views) show it.
+    let hidden = render(gpu, Draw::FixedOnLayer1);
+    let d = gpu.assert_images_match(
+        "layers_surface_hidden",
+        &empty,
+        &hidden,
+        Tolerance::PRISM_VS_STANDARD,
+    );
+    println!(
+        "surface instances on layer 1 vs empty scene: max {} / 255",
+        d.max
+    );
+}
+
+/// Same, for the built-in material's path (no `InstancedMaterial`).
+#[prism_test]
+fn builtin_instances_respect_render_layers(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let empty = render(gpu, Draw::Nothing);
+    let builtin = render(gpu, Draw::Builtin { layer1: false });
+    gpu.assert_images_differ("layers_control_builtin", &empty, &builtin);
+    let hidden = render(gpu, Draw::Builtin { layer1: true });
+    let d = gpu.assert_images_match(
+        "layers_builtin_hidden",
+        &empty,
+        &hidden,
+        Tolerance::PRISM_VS_STANDARD,
+    );
+    println!(
+        "built-in instances on layer 1 vs empty scene: max {} / 255",
+        d.max
     );
 }

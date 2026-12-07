@@ -1,0 +1,15 @@
+Graph(
+    version: 1,
+    kind: Light,
+    contract: "light@1",
+    name: "style_toon",
+    host: None,
+    settings: (model: Lit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [],
+    nodes: [
+        (id: "ambient", op: Call("bevy_prism::shading::toon::ambient"), at: (0, 150)),
+        (id: "ao", op: AmbientOutput, in: (radiance: From("ambient")), at: (300, 150)),
+        (id: "light", op: Call("bevy_prism::shading::toon::light"), at: (0, 0)),
+        (id: "lo", op: LightOutput, in: (radiance: From("light")), at: (300, 0)),
+    ],
+)

@@ -191,6 +191,7 @@ The showcase examples record themselves into video loops for the website (prism-
 ```bash
 scripts/record.sh physarum galaxy erosion      # release build, PRISM_RECORD frames, webm + mp4 + poster
 scripts/record.sh --website water              # also copies into website/public/media/<ex>/<ex>.{webm,mp4,jpg}
+scripts/record.sh --fast grass                 # a quicker encode; `--codec av1` for the WebM; presets can ask for `out_fps(30)`
 ```
 
 - Results are committed in `docs/media/<example>/` (`loop.webm`, `loop.mp4`, `poster.jpg`, each at most

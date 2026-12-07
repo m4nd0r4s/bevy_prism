@@ -1,0 +1,16 @@
+// spell_arena example: Ember Bolt, a fat orange lob. Everything else is `bolt.vfx.ron`'s.
+(
+    inherits: "vfx/spells/bolt.vfx.ron",
+    params: {
+        "color": Color(Rgba(1.0, 0.34, 0.05, 1.0)),
+        "color2": Color(Rgba(1.0, 0.82, 0.45, 1.0)),
+    },
+    emitters: {
+        "core": (module: (params: (size: 0.36))),
+        "trail": (module: (params: (width: 0.26, swirl: 2.2))),
+        "motes": (spawn: [PerMeter(per_meter: 16.0)]),
+    },
+    tracks: {
+        "light": Light(intensity: Constant(80000.0)),
+    },
+)

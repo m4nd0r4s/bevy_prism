@@ -80,6 +80,7 @@
 //! - No Bevy frustum culling (`NoFrustumCulling`): culling is a kernel's job.
 
 use bevy::asset::UntypedHandle;
+use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -107,7 +108,7 @@ use prism_material::SurfaceMaterial;
 use prism_material::codegen::SurfaceShaders;
 
 use crate::GpuInstances;
-use crate::render::{ExtractedCount, PreparedArgs, draw_args};
+use crate::render::{ExtractedCount, PreparedArgs, draw_args, view_sees};
 
 /// The surface material of a [`GpuInstances`] (instead of `MeshMaterial3d`, which would make
 /// Bevy draw the entity once through the regular path). See the [module](self).
@@ -211,6 +212,7 @@ struct SurfaceItem {
     shadow_caster: bool,
     depth_passes: bool,
     shaders: InstancedShaders,
+    layers: RenderLayers,
 }
 
 #[derive(Resource, Default)]
@@ -227,6 +229,7 @@ type SurfaceQuery<'a> = (
     &'a InheritedVisibility,
     Has<NotShadowReceiver>,
     Has<NotShadowCaster>,
+    Option<&'a RenderLayers>,
 );
 
 fn extract_surface_instances(
@@ -245,6 +248,7 @@ fn extract_surface_instances(
         visibility,
         no_receive,
         no_cast,
+        layers,
     ) in &q
     {
         if !visibility.get() {
@@ -263,6 +267,7 @@ fn extract_surface_instances(
             shadow_caster: !no_cast,
             depth_passes: material.depth_passes,
             shaders: material.shaders.clone(),
+            layers: layers.cloned().unwrap_or_default(),
         });
     }
 }
@@ -284,18 +289,21 @@ fn queue_surface_instances(
     meshes: Res<RenderAssets<RenderMesh>>,
     extracted: Res<ExtractedSurfaceInstances>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
-    views: Query<(&ExtractedView, Has<DeferredPrepass>)>,
+    views: Query<(&ExtractedView, Has<DeferredPrepass>, Option<&RenderLayers>)>,
     mut reported: Local<bool>,
 ) {
     if extracted.0.is_empty() {
         return;
     }
     let draw = draw_functions.read().id::<DrawSurfaceInstances>();
-    for (view, deferred) in &views {
+    for (view, deferred, view_layers) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
         for item in &extracted.0 {
+            if !view_sees(view_layers, &item.layers) {
+                continue;
+            }
             let Some(mesh) = meshes.get(item.mesh) else {
                 continue;
             };
@@ -443,6 +451,13 @@ impl DepthPhases<'_> {
     }
 }
 
+/// A camera view of the depth queue: the view, whether it has a G-buffer, its render layers.
+type DepthCameraItem = (
+    &'static ExtractedView,
+    Has<DeferredPrepass>,
+    Option<&'static RenderLayers>,
+);
+
 /// Puts the instanced draws into the depth phases: shadows (every view with `LightEntity`) and
 /// prepass/G-buffer (cameras with a prepass).
 #[allow(clippy::too_many_arguments)]
@@ -452,8 +467,8 @@ fn queue_surface_instances_depth(
     allocator: Res<MeshAllocator>,
     extracted: Res<ExtractedSurfaceInstances>,
     mut phases: DepthPhases,
-    lights: Query<&ExtractedView, With<LightEntity>>,
-    cameras: Query<(&ExtractedView, Has<DeferredPrepass>), Without<LightEntity>>,
+    lights: Query<(&ExtractedView, Option<&RenderLayers>), With<LightEntity>>,
+    cameras: Query<DepthCameraItem, Without<LightEntity>>,
     mut queued: Local<QueuedDepth>,
     mut reported: Local<bool>,
 ) {
@@ -465,10 +480,13 @@ fn queue_surface_instances_depth(
     }
     let views = lights
         .iter()
-        .map(|v| (v, None))
-        .chain(cameras.iter().map(|(v, d)| (v, Some(d))));
-    for (view, deferred) in views {
+        .map(|(v, l)| (v, None, l))
+        .chain(cameras.iter().map(|(v, d, l)| (v, Some(d), l)));
+    for (view, deferred, view_layers) in views {
         for item in &extracted.0 {
+            if !view_sees(view_layers, &item.layers) {
+                continue;
+            }
             // `deferred == None`: shadow view.
             if deferred.is_none() && !item.shadow_caster {
                 continue;
