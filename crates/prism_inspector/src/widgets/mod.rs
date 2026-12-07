@@ -61,8 +61,8 @@ pub use texture_view::{
 pub use tree::{TreeItem, TreeNode, spawn_tree};
 pub use vec_input::{VecChange, VecComponent, VecInput, spawn_vec_input};
 pub use virtual_table::{
-    RowActivated, TableCell, TableRow, TableScrolled, VirtualTable, VirtualTableData,
-    spawn_virtual_list, spawn_virtual_table,
+    RowActivated, TableCell, TableRow, TableScrolled, VirtualScrollbar, VirtualTable,
+    VirtualTableData, spawn_virtual_list, spawn_virtual_scrollbar, spawn_virtual_table,
 };
 
 /// Registers the widgets (materials, embedded shaders and systems). Requires `FeathersPlugins`.
@@ -114,6 +114,7 @@ impl Plugin for InspectorWidgetsPlugin {
                     gradient_editor::focus_rings,
                     tabs::style_tabs,
                     virtual_table::fill_cells,
+                    virtual_table::sync_scrollbars,
                     plot::sync_plots,
                     texture_view::sync_view_materials::<TextureViewMaterial>,
                     texture_view::sync_view_materials::<TextureViewLoadMaterial>,

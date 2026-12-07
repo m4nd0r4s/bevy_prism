@@ -7,7 +7,7 @@
 
 use bevy::feathers::tokens;
 use bevy::input::mouse::MouseScrollUnit;
-use bevy::picking::events::PointerScroll;
+use bevy::picking::events::{PointerDrag, PointerDragStart, PointerPress, PointerScroll};
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
@@ -274,4 +274,196 @@ pub fn spawn_virtual_list(
     visible: usize,
 ) -> Entity {
     spawn_virtual_table(commands, fonts, parent, &[], &[], rows, visible)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scrollbar (prism-az1.80)
+// ---------------------------------------------------------------------------------------------
+
+/// A scrollbar on a [`VirtualTable`]: a track along the table's right edge with a thumb whose
+/// size and place follow `first` and `rows` (so a wheel or trackpad scroll moves it), and which
+/// scrolls the table when it is pressed or dragged. It shows only while there are more rows than
+/// the table shows.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct VirtualScrollbar {
+    /// The table it scrolls.
+    pub table: Entity,
+    /// The first row when a drag began.
+    drag_from: Option<u64>,
+}
+
+/// The thumb of a [`VirtualScrollbar`] (a child of the track).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct VirtualScrollbarThumb;
+
+/// Width of the scrollbar's track (logical px).
+pub const SCROLLBAR_W: f32 = 6.0;
+
+/// Spawns a scrollbar for `table` (the header row's height is skipped when the table has one).
+/// Returns the track.
+pub fn spawn_virtual_scrollbar(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    table: Entity,
+    has_header: bool,
+) -> Entity {
+    let top = if has_header { row_height(fonts) } else { 0.0 };
+    let track = commands
+        .spawn((
+            VirtualScrollbar {
+                table,
+                drag_from: None,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(1.0),
+                top: Val::Px(top),
+                bottom: Val::Px(0.0),
+                width: Val::Px(SCROLLBAR_W),
+                display: Display::None,
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            bg(tokens::SCROLLBAR_BG),
+            ChildOf(table),
+            Name::new("prism_inspector: virtual scrollbar"),
+        ))
+        .observe(on_bar_press)
+        .observe(on_bar_drag_start)
+        .observe(on_bar_drag)
+        .id();
+    commands.spawn((
+        VirtualScrollbarThumb,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            right: Val::Px(0.0),
+            top: Val::Px(0.0),
+            height: Val::Px(20.0),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        bg(tokens::SCROLLBAR_THUMB),
+        Pickable::IGNORE,
+        ChildOf(track),
+    ));
+    track
+}
+
+fn track_height(node: &ComputedNode) -> f32 {
+    (node.size().y * node.inverse_scale_factor).max(1.0)
+}
+
+/// Scrolls `table` to `first` and tells whoever listens.
+fn set_first(
+    table: Entity,
+    first: u64,
+    tables: &mut Query<&mut VirtualTable>,
+    commands: &mut Commands,
+) {
+    let Ok(mut t) = tables.get_mut(table) else {
+        return;
+    };
+    let first = first.min(t.max_first());
+    if first != t.first {
+        t.first = first;
+        commands.trigger(TableScrolled {
+            entity: table,
+            first,
+        });
+    }
+}
+
+/// A press on the track centers the thumb on the pointer (the track's own `hit.position` is
+/// normalized to its box, origin at the center).
+fn on_bar_press(
+    ev: On<PointerPress>,
+    bars: Query<&VirtualScrollbar>,
+    mut tables: Query<&mut VirtualTable>,
+    mut commands: Commands,
+) {
+    let Ok(bar) = bars.get(ev.event_target()) else {
+        return;
+    };
+    let Some(pos) = ev.hit.position else { return };
+    let Ok(t) = tables.get(bar.table) else { return };
+    let frac = (pos.y + 0.5).clamp(0.0, 1.0);
+    let visible_frac = t.visible as f32 / t.rows.max(1) as f32;
+    let first = (((frac - visible_frac * 0.5) * t.rows as f32).max(0.0)).round() as u64;
+    set_first(bar.table, first, &mut tables, &mut commands);
+}
+
+fn on_bar_drag_start(
+    ev: On<PointerDragStart>,
+    mut bars: Query<&mut VirtualScrollbar>,
+    tables: Query<&VirtualTable>,
+) {
+    let Ok(mut bar) = bars.get_mut(ev.event_target()) else {
+        return;
+    };
+    bar.drag_from = tables.get(bar.table).ok().map(|t| t.first);
+}
+
+fn on_bar_drag(
+    ev: On<PointerDrag>,
+    bars: Query<(&VirtualScrollbar, &ComputedNode)>,
+    mut tables: Query<&mut VirtualTable>,
+    mut commands: Commands,
+) {
+    let Ok((bar, node)) = bars.get(ev.event_target()) else {
+        return;
+    };
+    let (Some(from), Ok(t)) = (bar.drag_from, tables.get(bar.table)) else {
+        return;
+    };
+    // Logical px of the pointer's travel, over the track's height, is the fraction of the rows.
+    let rows_per_px = t.rows as f32 / track_height(node);
+    let first = (from as f32 + ev.distance.y * rows_per_px).round().max(0.0) as u64;
+    set_first(bar.table, first, &mut tables, &mut commands);
+}
+
+/// Places every thumb (and shows or hides the track): the size is the share of the rows that
+/// are visible, the place is `first` over the rows. Runs only when a table or a track changed
+/// (a track whose table did not move costs a comparison).
+pub(crate) fn sync_scrollbars(
+    bars: Query<(Entity, &VirtualScrollbar, &ComputedNode, &Children)>,
+    tables: Query<&VirtualTable>,
+    mut nodes: Query<&mut Node>,
+    mut seen: Local<bevy::platform::collections::HashMap<Entity, (u64, u64, usize, u32)>>,
+) {
+    for (track, bar, computed, kids) in &bars {
+        let Ok(t) = tables.get(bar.table) else {
+            continue;
+        };
+        let h = track_height(computed);
+        let key = (t.rows, t.first, t.visible, h.round() as u32);
+        if seen.get(&track) == Some(&key) {
+            continue;
+        }
+        seen.insert(track, key);
+        let needed = t.rows > t.visible as u64;
+        if let Ok(mut n) = nodes.get_mut(track) {
+            let want = if needed { Display::Flex } else { Display::None };
+            if n.display != want {
+                n.display = want;
+            }
+        }
+        if !needed {
+            continue;
+        }
+        let share = (t.visible as f32 / t.rows as f32).clamp(0.0, 1.0);
+        let thumb_h = (h * share).max(16.0).min(h);
+        let range = (h - thumb_h).max(0.0);
+        let at = if t.max_first() == 0 {
+            0.0
+        } else {
+            range * (t.first as f32 / t.max_first() as f32)
+        };
+        for k in kids.iter() {
+            if let Ok(mut n) = nodes.get_mut(k) {
+                n.top = Val::Px(at);
+                n.height = Val::Px(thumb_h);
+            }
+        }
+    }
 }

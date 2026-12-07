@@ -559,3 +559,125 @@ fn a_real_middle_drag_released_while_moving_glides_and_a_slow_release_does_not()
     );
     let _ = before;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Session U7: the quick-add scrolls with the wheel and with a trackpad (prism-az1.80)
+// ---------------------------------------------------------------------------------------------
+
+impl Rig {
+    fn palette_state(&mut self) -> (u64, u64, usize, Entity) {
+        let w = self.gpu.world_mut();
+        let mut q = w.query::<&Palette>();
+        let p = q.iter(w).next().expect("the palette");
+        let table = p.table;
+        let t = w.get::<VirtualTable>(table).expect("its table");
+        (t.first, t.rows, t.visible, table)
+    }
+
+    fn scroll(&mut self, v: Vec2, unit: bevy::input::mouse::MouseScrollUnit, y: f32) {
+        self.moved(v);
+        self.input(
+            v,
+            PointerAction::Scroll {
+                unit,
+                x: 0.0,
+                y,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            },
+        );
+        self.frames();
+    }
+}
+
+#[test]
+fn the_quick_add_scrolls_with_the_wheel_and_the_trackpad_and_its_scrollbar_follows() {
+    use bevy::input::mouse::MouseScrollUnit::{Line, Pixel};
+    let Some(mut r) = rig("pointer_palette_scroll") else {
+        return;
+    };
+    // Tab opens the quick-add at the pointer.
+    r.moved(Vec2::new(300.0, 200.0));
+    r.canvas_mut().pointer = Vec2::new(300.0, 200.0);
+    let window = {
+        let w = r.gpu.world_mut();
+        w.query_filtered::<Entity, With<Window>>()
+            .iter(w)
+            .next()
+            .unwrap_or(Entity::PLACEHOLDER)
+    };
+    for state in [
+        bevy::input::ButtonState::Pressed,
+        bevy::input::ButtonState::Released,
+    ] {
+        r.gpu
+            .world_mut()
+            .write_message(bevy::input::keyboard::KeyboardInput {
+                key_code: KeyCode::Tab,
+                logical_key: bevy::input::keyboard::Key::Tab,
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+        r.gpu.update_n(2);
+    }
+    r.gpu.update_n(3);
+    let (first, rows, visible, table) = r.palette_state();
+    assert!(
+        rows > visible as u64 * 3,
+        "the library has many more entries than rows: {rows} rows, {visible} visible"
+    );
+    assert_eq!(first, 0);
+    let rect = prism_inspector::testing::node_rect(r.gpu.world(), table);
+    let over = rect.center();
+    // A wheel notch scrolls three rows, and a few frames later it is still there (the window of
+    // the list used to snap back to the highlighted row).
+    r.scroll(over, Line, -2.0);
+    let (a, ..) = r.palette_state();
+    assert_eq!(a, 6, "two notches down: six rows");
+    r.gpu.update_n(6);
+    assert_eq!(r.palette_state().0, a, "the scroll stays");
+    // A trackpad scrolls by pixels, one row per row height.
+    let before = r.palette_state().0;
+    r.scroll(over, Pixel, -60.0);
+    let after = r.palette_state().0;
+    assert!(
+        after > before,
+        "a pixel scroll moves the list: {before} -> {after}"
+    );
+    r.gpu.update_n(6);
+    assert_eq!(r.palette_state().0, after);
+    // Up again.
+    r.scroll(over, Line, 100.0);
+    assert_eq!(r.palette_state().0, 0, "clamped at the top");
+    // The scrollbar's thumb is where the window is.
+    r.scroll(over, Line, -100.0);
+    r.gpu.update_n(3);
+    let (first, rows, visible, table) = r.palette_state();
+    assert_eq!(first, rows - visible as u64, "clamped at the bottom");
+    let (track, thumb) = {
+        let w = r.gpu.world_mut();
+        let mut q = w.query::<(Entity, &VirtualScrollbar, &Children)>();
+        let (t, _, k) = q
+            .iter(w)
+            .find(|(_, b, _)| b.table == table)
+            .expect("the palette has a scrollbar");
+        (t, k[0])
+    };
+    let (tr, th) = (
+        prism_inspector::testing::node_rect(r.gpu.world(), track),
+        prism_inspector::testing::node_rect(r.gpu.world(), thumb),
+    );
+    assert!(
+        (th.max.y - tr.max.y).abs() < 1.5 && th.height() < tr.height(),
+        "at the bottom the thumb is at the bottom of the track: {th:?} in {tr:?}"
+    );
+    // A press on the middle of the track scrolls to about the middle.
+    r.click(Vec2::new(tr.center().x, tr.center().y));
+    let (first, rows, visible, _) = r.palette_state();
+    let mid = (rows - visible as u64) as f32 / 2.0;
+    assert!(
+        (first as f32 - mid).abs() <= visible as f32,
+        "the track's middle is the list's middle: {first} of {rows}"
+    );
+}

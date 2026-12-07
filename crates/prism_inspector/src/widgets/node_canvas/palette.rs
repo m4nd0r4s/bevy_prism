@@ -80,6 +80,9 @@ pub struct Palette {
     built: (u64, u64),
     /// What the list shows now: `(selected, first row, hits)`.
     shown: Option<(usize, u64, usize)>,
+    /// The highlighted row must be scrolled into view (set by the keys, a new query and opening:
+    /// a wheel or trackpad scroll moves the window on its own and must not be undone, prism-az1.80).
+    ensure: bool,
 }
 
 impl Palette {
@@ -174,7 +177,9 @@ pub(super) fn spawn(commands: &mut Commands, fonts: &InspectorFonts, parent: Ent
         title,
         built: (0, 0),
         shown: None,
+        ensure: true,
     });
+    crate::widgets::spawn_virtual_scrollbar(commands, fonts, table, true);
     root
 }
 
@@ -249,6 +254,7 @@ pub(crate) fn sync_palette(
             }
             p.current = Some(req);
             p.shown = None;
+            p.ensure = true;
         }
         let want = if p.open { Display::Flex } else { Display::None };
         if node.display != want {
@@ -275,6 +281,11 @@ pub(crate) fn sync_palette(
             p.hits = search(&p.items, &p.query, ty);
             p.selected = 0;
             p.shown = None;
+            p.ensure = true;
+            // A new search starts at the top.
+            if let Ok((mut t, _)) = tables.get_mut(p.table) {
+                t.first = 0;
+            }
         }
         // Keep the highlighted row in the window, and draw it.
         let Ok((mut t, mut data)) = tables.get_mut(p.table) else {
@@ -285,10 +296,13 @@ pub(crate) fn sync_palette(
             t.rows = n;
         }
         let sel = p.selected as u64;
-        if sel < t.first {
-            t.first = sel;
-        } else if sel >= t.first + t.visible as u64 {
-            t.first = sel + 1 - t.visible as u64;
+        if p.ensure {
+            p.ensure = false;
+            if sel < t.first {
+                t.first = sel;
+            } else if sel >= t.first + t.visible as u64 {
+                t.first = sel + 1 - t.visible as u64;
+            }
         }
         t.first = t.first.min(t.max_first());
         let key = (p.selected, t.first, p.hits.len());
@@ -360,9 +374,11 @@ pub(crate) fn palette_keys(
         let n = p.hits.len();
         if keys.just_pressed(KeyCode::ArrowDown) && n > 0 {
             p.selected = (p.selected + 1).min(n - 1);
+            p.ensure = true;
         }
         if keys.just_pressed(KeyCode::ArrowUp) {
             p.selected = p.selected.saturating_sub(1);
+            p.ensure = true;
         }
         if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
             confirm(&mut p, &mut out);
