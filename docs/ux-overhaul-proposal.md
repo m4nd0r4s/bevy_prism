@@ -1441,3 +1441,65 @@ Changed (the header card's two icons, the status bar's `· UI 0.0`): `materials_
 ### What remains
 
 Every item is a bead under prism-az1 (label `ux`): .65 (Save as a step), .66 (curve and gradient history), .67 (Global recorders, file value for Particles and VFX), .68 (History tab scopes and virtual list), .69 (the palette's first open, 0.2 ms), .70 (UI cost per system), .71 (the canvas and `Cmd+Z`), .72 (local-time days).
+
+## Deviations (U6)
+
+Session U6 (bead prism-az1.8, with .23, .24, .30, .48 and .71): the node canvas of the mockup (`docs/ux/mockups/node_editor.html`). Pictures: [`docs/ux/img/u6/`](ux/img/u6/). Commits: `1a8e6f6` (`Compiled::animated`), `d93e908` (the canvas), `b0f6f56` (the perf work and the asserted budgets), `949be7d` (the goldens, the real-window script, hover, reroute and undo-to tests), and the docs and pictures commit that carries this section.
+
+### What was built
+
+- **Geometry** (§8.1): `NODE_W` 200, `HEADER_H` 28, `ROW_H` 24, `PORT_R` 4, `PORT_HIT` 16 (the hit radius is `max(16 * min(zoom, 1), 12 px) / zoom`), reroute 20 with a 10 px dot. Hit testing stays on the CPU from the layout; every node and wire entity is `Pickable::IGNORE`.
+- **Node chrome**: a gradient title bar tinted by the category of the library metadata (`library_category`: token, icon, name), the node's icon from the Lucide font, title and label, chevron and eye; a thumbnail that is a picture only once the atlas has drawn it (a hatched skeleton before, the reason when it failed, never a black square); inline values as live Feathers controls on the selected nodes (at most six) and the hovered one, pills (one `Text` entity) on the others; required inputs nothing arrives at are hollow red rings; port glyphs by type (circle, ring, half, square, square with a bar, framed square, hollow diamond, diamond, hollow circle) built from gradient hard stops, so a port is one entity. Fold (`Full`, `Connected`, `Title`), kept per graph.
+- **LOD and culling**: below zoom 0.4 a node is its title bar, icon and port tick strips; nodes outside the view (10% margin, key quantized to 64 units) are not spawned; a signature per node makes an unchanged node cost one comparison.
+- **Wires**: one shader, `flow_wire.wesl` (solid, flow, dashed), adopted from the U0 spike (az1.24; the hooks at the Bezier ends are gone: the tangent is `geom::wire_tangent`, shared by the CPU hit test and the shader, forward `clamp(0.5 dx, 48, 220)`, backward `clamp(0.5 |dx| + 0.25 |dy|, 80, 320)`); 2 px at any zoom; the wires of selected nodes brighten and the rest dim; a selected wire takes the accent; the conversion badge shows on hover, selection and from zoom 1.25. **Flow** follows `Compiled::animated` (Time, SinTime and everything downstream, `prism_nodes::animated_nodes`; `Session.animated`), capped at 120 wires, 0 CPU (the dash phase is the shader's `time`), and it ignores `reduce_motion`; "Show data flow" makes all wires flow.
+- **Interaction**: the minimap (200 by 128, 3 entities, one draw, the rects in a storage buffer rewritten only when the layout changes, clustered above 1,024 nodes; modes Auto, Always, Never on `Ctrl+M`; click recenters, drag inside the view rectangle pans), smart guides (a pool of 6 lines, computed in the drag only, 0 idle), the cut stroke (`Cmd`/`Ctrl` + right drag, one undo step), `Alt` + click detaches, double click a wire for a reroute, pan inertia (a glide of tau 140 ms from the last 80 ms of velocity, at least 60 px/s) and zoom easing (tau 70 ms in log space), both only while active (`animate_view` runs under `views::moving`) and both off under `reduce_motion`; a trackpad (pixel) scroll pans, a wheel (line) zooms, `Cmd`/`Ctrl` + scroll zooms; `+ - 0`, the arrows, `H`, `P`, `Home`, `Tab` and Space for the palette.
+- **Tooltips and menus** (§3.4, §3.5): through the kit's single `Tooltip` (port type and the type that arrives, `vec4 → vec3`; node description or problem; eye, chevron, wire) and the kit's `open_menu` for node, port, wire and canvas menus.
+- **View memory** (az1.48): `CanvasViews` keeps zoom, offset and folds per graph path, so closing the inspector and reopening it returns to the same view.
+- **Undo** (az1.71): the canvas sends `InspectorCommand::Undo/Redo(UndoScope::Graph)`; the shell skips the Nodes page only while the canvas is open; a History jump is one `NodesPanelCommand::UndoTo` (one compile) instead of N `Undo`s; the Delete toast's *Undo* is found by `Session::steps_recorded()` (a counter of everything ever recorded), which also works at the 100-step limit.
+- **Previews perf** (core): cached `Arc<Open>`, a quick key, a cached `wanted()` and `place_tiles` keyed by the state, and the `drawn` set.
+
+### Budgets, measured (release, M4 Pro, `PRISM_UI_BENCH=1`, a machine at load average 10 to 20)
+
+The bench reports the 10th percentile of the main-world milliseconds per frame (robust under load) and **asserts** every row (`budget()` fails the run).
+
+| Row | Budget | Measured (p10) | Holds? |
+|---|---|---|---|
+| Idle, 200 nodes, fit | at most +0.5 ms over the inspector alone | +0.29 ms (+0.17 on a quiet run) | yes, asserted |
+| Idle, zoom 0.5 | at most +0.5 ms | +0.42 ms (+0.15 quiet) | yes, asserted |
+| Idle, zoom 1.0 | at most +0.5 ms | +0.39 ms (+0.26 quiet) | yes, asserted |
+| Pan every frame, fit | at most +0.4 ms over idle | +0.16 ms | yes, asserted |
+| Pan every frame, zoom 1.0 | at most +0.4 ms over idle | -0.23 ms (below noise: the pan is no costlier than idle) | yes, asserted |
+| Entities per node | at most 30 | 5.8 to 15 per graph node (about 15 per spawned node; was 74) | yes, asserted |
+| Minimap | at most 0.1 ms, 3 entities, one draw | -0.05 ms (below noise), 3 entities, 201 rects | yes, asserted |
+| Smart guides | at most 0.1 ms, at most 6 lines, 0 idle | 3.5 us per step, 6 pooled lines, 0 idle | yes, asserted |
+| Wire flow, 120 wires | 0 CPU | 0 material changes in the run, -0.13 ms against dashed | yes, asserted |
+| Zoom every frame (0.3 to 2) | not budgeted | about +1 ms | **no**, not asserted (a wheel notch is a 70 ms burst); bead prism-az1.77 |
+
+### What differed from the plan
+
+- **Right click on empty canvas opens the context menu** (§3.5), not the palette (§4.5 said "kept"); its first entry is "Add node...", and `Tab` and Space open the palette. A conflict between two sections of the plan; the menu won because a right-click menu that does nothing on empty canvas is a regression against every editor in §2.
+- **The wheel zooms and a trackpad scroll pans** (§4.1 asked for both to feel native); `Cmd`/`Ctrl` + scroll zooms either.
+- **Live controls only on the selected nodes (at most six) and the hovered one**; the others show pills. It is what makes 200 nodes cost 15 entities each instead of 74.
+- **A thumbnail is a picture only once drawn** (a tile with `drawn` set after the atlas rendered it with a ready pipeline); before that it is the skeleton. This is the no-black-thumbnail invariant (`tests/preview_tiles.rs`), at the price of a skeleton for a few frames after opening.
+- **The History tab jump is one `UndoTo`** (U5 had said "N `Undo` messages"), and the canvas no longer answers `Cmd+Z` itself: it sends the command; the shell skips only the Nodes page while the canvas is open.
+- **Menus have only the entries that work**: no Rename, Mute, Documentation or Promote constants (prism-az1.75, U8).
+- **`texture_chain.pgraph` was re-laid out** (x spacing 216 to 264) because the new 200 px nodes overlapped; `moss_stone` and `rock_graph` still have overlapping authored nodes (Tidy, prism-az1.74).
+- **Remaining differences from `node_editor.png`** (honestly): corner radius 6 instead of 8; no drop shadow; the vec4, matrix and texture glyphs are simplified shapes; the skeleton does not shimmer; no stale-thumbnail state; no Surface Output captions; the header toolbar of the overlay is still the old buttons (U7). Against `after_canvas.png` (before): nodes no longer overlap in the texture chain, the `S □ ...` placeholders are real thumbnails or skeletons, ports are typed, wires are calm. Prism-az1.73 and .74.
+- **`Compiled` gained a public field** (`animated: BTreeSet<String>`), `Session` gained `animated` and `steps_recorded()`, `NodesPanelCommand` gained `UndoTo`, `UiDriver`-level tests that right-clicked the canvas to open the palette now use `Tab`.
+- **A zoom held every frame still costs about +1 ms** (see the table); a pinch is continuous, so prism-az1.77 stays for U12.
+
+### Scripted checks changed
+
+`graph_editor`: the palette is opened with `Tab` (a right click opens the menu), the texture-chain graph is wider, and a new phase "7b" drives real `PointerInput` one action per frame (hover and tooltip, context menu, cut stroke and its undo, minimap, smart guides, fold, zoom out) and writes `u6-*` screenshots. `graph_editor_bench`: asserts the budgets above; new `Each` step, `hold_program` (`PRISM_BENCH_HOLD`), `flow_graph(150)` and a wire-event counter. `graph_basics`, `grass`, `material_lab`, `material2d`, `particle_curves` and `vfx_inspector` needed no change.
+
+### Goldens
+
+Added: `tests/golden/apple_m4_pro_metal/ui/canvas_rock_graph_{detail,fit,collapsed}.png` (`tests/canvas_look.rs`, crops of the `rock_graph`). No other golden changed.
+
+### Gate
+
+GATE_PLACEHOLDER
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`): .73 (U7: radius 8, shadow, shimmer, stale-thumbnail state, glyph shapes), .74 (U8: Surface Output captions, Tidy the authored layouts), .75 (U8: menu entries Rename, Mute, Documentation, Promote constants), .76 (post-v0.8.0: edge auto-pan while dragging), .77 (U12: zoom every frame costs about +1 ms), .78 (U12: the real-window tooltip check is timing-sensitive). Closed by U6: .8, .23, .24, .30, .48, .71.

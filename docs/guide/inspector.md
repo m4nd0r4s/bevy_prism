@@ -96,7 +96,7 @@ The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI 
 | `Cmd+Shift+Z` | one step forward |
 | `Cmd+Alt+Z` | shows the **History** tab of the drawer |
 
-The same three are palette commands (`Undo Set rock.moss_amount`, `Redo ...`, `Show history`, listed only while there is a step to take), the Materials header card has **undo and redo icons** (their tooltip names the step), and the keys are not read while a text is being edited or a curve or gradient editor has the focus (they undo their own edits; their undo is not recorded again as a step). On the node canvas `Cmd+Z` is the canvas's own, for the graph: the graph keeps its whole-graph `History` (100 steps, G5) and only **surfaces its labels** in the same History tab.
+The same three are palette commands (`Undo Set rock.moss_amount`, `Redo ...`, `Show history`, listed only while there is a step to take), the Materials header card has **undo and redo icons** (their tooltip names the step), and the keys are not read while a text is being edited or a curve or gradient editor has the focus (they undo their own edits; their undo is not recorded again as a step). On the node canvas `Cmd+Z` is the canvas's own, and goes through the same `InspectorCommand::Undo(UndoScope::Graph(path))` as every other scope (the shell answers it when the canvas is closed): the graph keeps its whole-graph `History` (100 steps, G5) and **surfaces its labels** in the same History tab; a jump in the History tab is **one** `NodesPanelCommand::UndoTo` (one compile), and the *Undo* of the Delete toast is found by the count of steps ever recorded, so it also works at the 100-step limit.
 
 **History tab.** The drawer's third tab lists the scope's steps, **newest first**, with a row `Original` at the bottom (the state before the first step), the current position marked (`current`) and the steps that were undone dimmed (`undone`). A click on a row jumps there (several undo or redo steps at once). Without steps it says so. In scripts: `InspectorCommand::{Undo(scope), Redo(scope), UndoTo { scope, applied }}` (the one path the keys, the buttons, the toasts and the tests use), `InspectorUiCommand::{Undo, Redo, UndoTo}` for the scope of the page, and `HistoryState` for what is shown.
 
@@ -292,18 +292,26 @@ A graph of real size is the acceptance demo's rock, 71 nodes with a thumbnail on
 
 | Gesture | Effect |
 |---|---|
-| middle drag, or Space + drag | pan |
-| wheel or pinch | zoom around the pointer (0.25 to 2; to 3 on a scale-factor-2 display) |
+| middle drag, or Space + drag | pan; **released while moving it glides** for about 140 ms (not under reduced motion) |
+| wheel | zoom around the pointer, **eased** (it settles in about 70 ms); 0.25 to 2, to 3 on a scale-factor-2 display |
+| two-finger scroll (trackpad), pinch | scroll pans (the OS carries the momentum: no second glide), with Cmd or Ctrl it zooms; pinch zooms around the pointer |
+| `+`, `-`, `0`, the arrow keys | zoom around the center, reset the zoom, pan 64 px (`Shift`: 256) |
+| `Ctrl` + `M` | the **minimap**: by itself when the graph does not fit, always, never |
 | drag from an output port | a ghost wire; drop on a port (or on a node: its first input the value fits) to connect |
 | drop that wire on empty canvas | the search, filtered to the nodes that take that type; the one you pick is added and connected |
 | drag from a connected input | picks the wire up: drop it on another input to move it, on empty canvas to delete it |
 | double click on a wire | inserts a `Reroute` there |
 | click, Shift or Cmd + click | select, extend the selection; a click on a wire selects the wire |
-| drag a node | move the selection (snaps to 8 canvas units; `Alt` turns the snap off) |
+| drag a node | move the selection (snaps to 8 canvas units, and **smart guides** pull it onto the edges and centers of the visible nodes within 6 px; `Alt` turns both off) |
+| the chevron in a title bar, `H` | fold the node to its connected ports, then to its title bar, then open again (`Alt`+click folds the whole selection). View state: it is not saved in the graph |
+| `Cmd` or `Ctrl` + right drag | **the cut stroke**: every wire it crosses is marked and deleted when you let go, as one undo step |
+| `Alt` + click on a port | detaches its wires (one undo step) |
+| right click on a node, a port, a wire or empty canvas | the context menu of what is under the pointer ("Add node..." opens the palette) |
+| rest the pointer on a port, a title bar, the eye, the chevron or a wire | a tooltip: the port's type and the type that arrives (`f32 → vec3`), the node's description or its problem |
 | drag a group's title bar | moves its nodes (the frame is derived from them) |
 | drag a note, drag its corner | move it, resize it |
 | drag on empty canvas | marquee selection |
-| Space (a tap) or right click on empty canvas | the search and add palette |
+| Space (a tap), `Tab` | the search and add palette (a right click on empty canvas opens the context menu, whose first entry is "Add node...") |
 | a number, vector, color, checkbox or text field inside a node | edits that constant, the mask of a `Swizzle`, the condition of a `StaticSwitch`, the property a node names |
 | `Delete` | delete the selection (a selected group is ungrouped, a selected note deleted) |
 | `F`, `A` | frame the selection, frame everything |
@@ -317,7 +325,9 @@ A graph of real size is the acceptance demo's rock, 71 nodes with a thumbnail on
 
 Keys act on the canvas when it is open and no text field has the focus.
 
-Ports are colored by type (float green, `vec2` cyan, `vec3` yellow, `vec4` and color orange, integers blue, `bool` red, matrices purple, textures pink, unknown gray). A wire that needs a conversion shows a small badge in the middle. Below a zoom of 0.4 a node is only its title bar (and you cannot wire; select, move and delete still work). A node with a problem has a **badge** on its title bar and a red (error) or amber (warning) border, and the port it is about has a red ring.
+**What a node shows** (session U6, `docs/ux-overhaul-proposal.md` §4.2): a title bar tinted by the node's **category** (from the library's `@node(category = ..)`, so `Noise` is fuchsia, `Color` orange, `Texture` rose) with its icon, the title and, in the tertiary color, the label you gave it; the chevron and the eye; a row for each port with its name; the inline value of an unwired input as a small field (live controls on the selected node and the one under the pointer, text on the others); a preview that is a **hatched skeleton until it has been drawn**, never a black square. Ports are colored by type **and shaped by it**: float a filled circle, integers a ring, `bool` half filled, `vec2` a square, `vec3` a square with a bar, `vec4` and color a square within a square, matrices a hollow diamond, textures a diamond, unknown a hollow circle. A required input that nothing arrives at is a **hollow red ring**. Wires are 2 px at any zoom; the wires of the selected nodes brighten and the rest dim, a selected wire is the graph's accent, and a wire that needs a conversion shows its badge (`f32 → vec3`) only when hovered, selected or from zoom 1.25. **Dashes travel along the wires of everything downstream of `Time` and `SinTime`** (`Compiled::animated`, free on the CPU, at most 120 at once, still under reduced motion); "Show data flow" in the empty-canvas menu makes all of them flow. A node under the pointer raises its border and a port under it grows 20%. Below a zoom of 0.4 a node is its title bar, its category icon and a tick for each port (you cannot wire; select, move and delete still work). A node with a problem has a **badge** on its title bar and a red (error) or amber (warning) border, and the port it is about has a red ring. The **minimap** (200 by 128 px, bottom right) draws every node in its category color and the area the canvas shows: drag that rectangle, click to recenter, wheel to zoom.
+
+The canvas keeps a graph's zoom, offset and folded nodes when you close the inspector and open it again. What it costs at 200 nodes (`PRISM_UI_BENCH=1`, release): at most +0.5 ms idle, at most 30 entities per node (about 15), panning at most +0.4 ms over idle, the minimap at most 0.1 ms and 3 entities, the guides at most 0.1 ms, the wire flow nothing on the CPU; a node the view does not reach is not spawned at all.
 
 **The controls** of a node are Feathers widgets: a number input (type, drag to scrub, arrows) for a float or integer constant, a vector row, a color swatch with its popup, a checkbox, a text field for the mask, the condition and the label (committed with Enter or when it loses the focus), a drop-down for the property a node reads. They are inside the node box for what fits (a constant's value, an unwired input's number or color, the mask, the condition, the property) and in the tab, for the selected node, for all of it (and the label). An unwired input shows the port's default dimmed; editing it sets an inline constant. **Promote to property** (a button on a `Const` node, and `-> param` next to an inline constant) turns the constant into a `Param` with the same value: the node stays, only the layout changes, once. A refused edit (a mask `xg`) changes nothing and the field goes back to what the graph has.
 

@@ -129,53 +129,93 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
   cargo run --release -p bevy_prism --example graph_editor --features inspector
 ```
 
-For the big graph, open `materials/rock_graph.pgraph` (the 71-node rock) from the Nodes tab list.
+Open these from the Nodes tab list (the graph list on the left of the canvas):
+
+- `materials/graph_preview/texture_chain.pgraph`: six nodes with real thumbnails; the look of the mockup (`docs/ux/mockups/node_editor.html`) and of `docs/ux/img/u6/real_texture-chain.png`.
+- `materials/rock_graph.pgraph`: the 71-node rock (a big graph: culling, minimap, the cost).
+- `materials/moss_stone.pgraph`: a graph with categories, grouped values and reroutes (its authored layout has a few nodes overlapping: that is the layout, and *Tidy* is U8).
+
+For the 200-node cost run the bench, which opens the synthetic 200-node graph and prints `RESULT` and `BUDGET` lines (a budget miss exits non-zero):
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_UI_BENCH=1 PRISM_INSPECTOR=Nodes \
+  cargo run --release -p bevy_prism --example graph_editor --features inspector
+# and to leave the 200-node graph open at a chosen zoom, to pan it by hand:
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_UI_BENCH=1 PRISM_BENCH_HOLD=1.0 PRISM_INSPECTOR=Nodes \
+  cargo run --release -p bevy_prism --example graph_editor --features inspector
+```
+
+Reduced motion is **Cmd+K, "Toggle reduce motion"** (or Settings): with it on, pan inertia and zoom easing are off, and the wire dashes still run. Try 1.1 and 1.2 with it off (the default) and then on.
 
 ### 1.1 Pan and zoom, mouse
 
-Do: pan with a middle-button drag and with `Space` + drag, **release while moving** (inertia); zoom with the wheel at the cursor (one notch, then many); `+`, `-`, `0`.
+Do: pan with a middle-button drag and with `Space` + drag, **release while moving** (inertia); zoom with the wheel at the cursor (one notch, then many); `+`, `-`, `0`; arrow keys (`Shift` for a big step); `Home` to fit.
 
-Pass looks like: releasing a pan glides to a stop in about half a second (not a hard stop, not a long coast); a wheel notch eases to its zoom without a jump, around the cursor; nothing drifts; `reduce_motion` (when it exists) turns both off.
+Pass looks like: releasing a pan glides to a stop in about a third of a second (not a hard stop, not a long coast, and a pan you hold still before releasing does not glide at all); a wheel notch eases to its zoom in a blink without a jump, around the cursor, and the point under the cursor does not slide; nothing drifts afterwards; with reduced motion on, both are immediate.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
 ### 1.2 Pan and zoom, trackpad
 
-Do: two-finger scroll to pan, pinch to zoom, then lift both fingers while moving. Do a pinch while the pointer is over a node and over a wire.
+Do: two-finger scroll to pan, pinch to zoom, `Cmd` + two-finger scroll to zoom, then lift both fingers while moving. Do a scroll while the pointer is over a node, over a number field of a selected node and over a wire.
 
-Pass looks like: the OS momentum is the only inertia on a scroll (no second glide on top), a pinch zooms around the pointer, and a node or wire under the pointer does not eat the gesture.
-
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
-
-### 1.3 Nodes, ports and wires
-
-Do: drag nodes; hover and select nodes and wires; hit ports at zoom 0.5, 1 and 2; drag a wire from a port and drop it on a port, on a node, on empty canvas; pick a wire up by its end; double click a wire (reroute); cut wires with the cut stroke (`Cmd` + right drag); `Alt` + click a port.
-
-Pass looks like: ports are easy to hit even at zoom 0.5 (nothing needs pixel hunting); dropping a wire near a compatible port snaps within a short distance; the cut stroke deletes exactly the wires it crosses as one undo step; selected wires and nodes are clearly distinguishable from the rest.
+Pass looks like: the OS momentum is the only inertia on a scroll (no second glide on top), a pinch zooms around the pointer, and a node or wire under the pointer does not eat the gesture. (A mouse wheel zooms and a trackpad scroll pans: if your mouse wheel pans or your trackpad zooms, write it down, it is the line/pixel scroll unit and is a one-line change.)
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 1.4 Minimap, smart guides, tooltips, context menus
+### 1.3 The look: nodes, ports, wires
 
-Do: drag the minimap's viewport rectangle; click it to recenter; wheel over it; drag a node near others (guides, hold `Alt` to suspend); rest the pointer on a port, a header, the eye and a badge; right click on a node, a port, a wire and empty canvas.
+Do: compare the canvas with `docs/ux/mockups/node_editor.png` side by side. Look at the title bar (category color, icon, the label), the typed port glyphs and their colors, a required input nothing arrives at (a hollow red ring), the thumbnails, the inline values (live fields only on the selected node and the one under the pointer), a wire from a `vec4` to a `vec3` port (its badge shows when you hover it), the grid (a dot every 24 units, a stronger one every fifth), selected wires against the rest, and zoom out below 0.4 (title bar, icon and port ticks only).
 
-Pass looks like: the minimap follows the canvas with no lag; guides snap and show as thin lines, `Alt` turns them off; tooltips match §3.4 (delay, content); the menus match §3.5 and appear at the pointer.
+Pass looks like: it reads as the mockup at a glance: the same proportions (200 px nodes, 28 px title bar), the same category colors, wires 2 px at any zoom and calm (a node under the pointer raises its border, a port under it grows). Known differences from the mockup, so you do not tick *meh* for them: corner radius 6 instead of 8, no drop shadow under a node, the vec4, matrix and texture glyphs are simplified, the skeleton is static (no shimmer), no "stale thumbnail" state, and no Surface Output captions.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 1.5 Thumbnails in a real window (the black-thumbnail class)
+### 1.4 Dragging nodes and wires
+
+Do: drag nodes (guides appear within 6 px of another node's edge or center; hold `Alt` to turn them and the grid snap off); drag a wire from a port and drop it on a port, on a node, on empty canvas; pick a wire up by its end; double click a wire (reroute); cut wires with the cut stroke (`Cmd` + right drag across several); `Alt` + click a port (detaches); `Cmd+Z` after each.
+
+Pass looks like: ports are easy to hit even at zoom 0.5 (nothing needs pixel hunting); dropping a wire near a compatible port snaps within a short distance; the cut stroke draws a thin line, marks every wire it crosses and deletes exactly those when you let go, as **one** undo step; the guides are thin lines that show only during the drag.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.5 Fold, minimap, view memory
+
+Do: click the chevron in a title bar (full, then connected ports only, then title bar only, then open); press `H` with several nodes selected; in the rock graph drag the minimap's blue rectangle, click elsewhere in the minimap to recenter, wheel over it; `Ctrl+M` through its three modes; then close the inspector (`F12`) and open it again.
+
+Pass looks like: folding keeps the wires attached to their ports; the minimap follows the canvas with no lag, shows only when the graph does not fit (in the default mode); closing and reopening the inspector leaves the same zoom, offset and folded nodes.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.6 Tooltips and context menus
+
+Do: rest the pointer for about half a second on a port, a title bar, the eye, the chevron, a wire that needs a conversion; right click on a node, a port, a wire and on empty canvas; choose an entry; press `Esc` with a menu open.
+
+Pass looks like: the tooltip names the port's type and the type that arrives (`vec4 → vec3`), appears after a short delay, follows nothing and disappears when you move; the menus open at the pointer, match §3.5 and every entry works (they are limited to the working ones: Rename, Mute, Docs and Promote arrive with U8); `Esc` closes the menu and **not** the overlay behind it.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.7 Wire flow
+
+Do: open `materials/graph_water.pgraph` (it has a `Time` node), or add a `Time` node (`Tab`, type `time`) and wire it on; look at the wires downstream of `Time`; use "Show data flow" in the empty-canvas menu.
+
+Pass looks like: dashes travel along the wires of the nodes whose value changes in time, and only those; other wires stay solid; the dashes run even with reduced motion on (it is state, not decoration).
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### 1.8 Thumbnails in a real window (the black-thumbnail class)
 
 Do: with the texture-effect chain graph open (`materials/graph_preview/texture_chain.pgraph`), look at every node thumbnail right after opening, after an edit, after resizing the window, after switching to another app and back, and after toggling the eye on a node.
 
-Pass looks like: **no thumbnail is ever a black square**. One that has not drawn yet shows a skeleton, and one that failed says why. (This is the class of prism-c9z.82: scripted checks read an offscreen image; only a real window shows the problem.)
+Pass looks like: **no thumbnail is ever a black square**. One that has not drawn yet shows a hatched skeleton, and one that failed says why. (This is the class of prism-c9z.82: scripted checks read an offscreen image; only a real window shows the problem.)
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 1.6 Cost
+### 1.9 Cost
 
-Do: open the 200-node synthetic graph (the same one `PRISM_UI_BENCH=1` uses) or the rock; pan and zoom continuously for ten seconds.
+Do: run the `PRISM_BENCH_HOLD=1.0` command above (or open the rock); pan and zoom continuously for ten seconds, at fit, at 0.5 and at 1.
 
-Pass looks like: smooth at your display's refresh rate; no stutter on the first pan after opening. (Budgets: `docs/spikes/ux.md` (g), "Canvas" rows.)
+Pass looks like: smooth at your display's refresh rate; no stutter on the first pan after opening. The bench's numbers are in "Deviations (U6)" of `docs/ux-overhaul-proposal.md`; zooming every single frame costs about +1 ms over idle, which is over the pan budget and is not asserted (a wheel notch is a short burst).
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 

@@ -331,7 +331,11 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
   cargo run -p bevy_prism --example graph_editor --features inspector
 ```
 
-Right click on empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly.
+Tap `Tab` (or Space) over empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly.
+
+![The texture chain on the canvas of the node editor: category colors and icons, typed port shapes, real thumbnails](../ux/img/u6/real_texture-chain.png)
+
+The canvas follows the node editor mockup (`docs/ux/mockups/node_editor.html`): nodes are 200 px wide with a 28 px title bar tinted by the **category** of the node (from the library's `@node(category = ..)`), a typed glyph for every port (shape and color), required inputs marked, wires that flow where the value changes in time, a minimap, smart guides, a cut stroke, folding, tooltips and context menus. The gestures are in [the inspector guide](inspector.md#keys-and-gestures); [more pictures](../ux/img/u6/).
 
 ### Build a material
 
@@ -587,9 +591,14 @@ The full table is in [the inspector guide](inspector.md#keys-and-gestures). The 
 
 | Key | Effect |
 |---|---|
-| Space (tap), right click | search and add a node |
+| Space (tap), `Tab` | search and add a node |
+| right click | the context menu of a node, a port, a wire or the canvas |
+| `Cmd`/`Ctrl` + right drag | the cut stroke: delete every wire it crosses |
+| `H`, the chevron in a title bar | fold a node: connected ports, title bar, open |
+| `Ctrl` + `M` | the minimap: by itself, always, never |
+| `+`, `-`, `0`, arrows | zoom, reset zoom, pan |
 | drag from a port, drop on empty canvas | connect, or search a node that fits the type |
-| middle drag, Space + drag, wheel | pan, zoom |
+| middle drag (it glides on release), Space + drag, wheel (eased) | pan, zoom |
 | `F`, `A` | frame the selection, frame all |
 | `Delete`, Cmd + `D`, Cmd + `G`, `N` | delete, duplicate, group, a note |
 | Cmd + `C`, `X`, `V` | copy, cut, paste (a RON fragment, also across graphs and processes) |
