@@ -526,7 +526,7 @@ impl DisabledIf for MenuEntry {
 }
 
 /// Opens the context menu of `target` at `ui_pos` (UI px) for the canvas `viewport`.
-pub(super) fn open(world: &mut World, viewport: Entity, target: MenuTarget, ui_pos: Vec2) {
+pub(crate) fn open(world: &mut World, viewport: Entity, target: MenuTarget, ui_pos: Vec2) {
     let items = {
         let Some(c) = world.get::<NodeCanvas>(viewport) else {
             return;

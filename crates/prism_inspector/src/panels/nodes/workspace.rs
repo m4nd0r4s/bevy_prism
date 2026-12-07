@@ -181,6 +181,8 @@ pub enum TbText {
     Compile,
     /// `88%`.
     Zoom,
+    /// The parents of a subgraph being shown (`rock_graph ›`), a click returns to the last one.
+    Parent,
 }
 
 /// A colored dot of the toolbar.
@@ -385,6 +387,20 @@ fn spawn_toolbar(c: &mut Commands, theme: &PrismTheme, parent: Entity) -> Entity
     ));
     c.spawn((
         Text::new(""),
+        theme.text(TextRole::Small),
+        TextColor(theme.color(token::TEXT_SECONDARY)),
+        TextLayout {
+            linebreak: LineBreak::NoWrap,
+            ..default()
+        },
+        TbText::Parent,
+        Pickable::default(),
+        tid("nodes.tb.parent"),
+        ChildOf(crumb),
+    ))
+    .observe(super::trail::on_parent_click);
+    c.spawn((
+        Text::new(""),
         theme.text(TextRole::SmallStrong),
         TextColor(theme.color(token::TEXT_PRIMARY)),
         TextLayout {
@@ -445,7 +461,8 @@ fn spawn_toolbar(c: &mut Commands, theme: &PrismTheme, parent: Entity) -> Entity
         "nodes.tb.tidy",
         Icon::Reroute,
         Tooltip::new("Tidy")
-            .body("Lays the graph out in columns. Arrives with the authoring session."),
+            .body("Lays the graph out in columns, sources at the left. With two or more nodes selected, only those.")
+            .kbd("\u{21e7}T"),
     );
     toolbar_button(
         c,
@@ -1100,6 +1117,7 @@ pub(crate) fn sync_workspace(
     metrics: Res<ShellMetrics>,
     theme: Res<PrismTheme>,
     prefs: Option<Res<UiPrefs>>,
+    trail: Res<super::trail::GraphTrail>,
     mut nodes: Query<&mut Node>,
     mut vis: Query<&mut Visibility>,
     mut canvases: Query<&mut NodeCanvas>,
@@ -1241,12 +1259,19 @@ pub(crate) fn sync_workspace(
         None => ("no graph open".into(), String::new(), "100%".into()),
     };
     let (compile_text, tone) = describe_compile(&editor);
+    let parent_text = trail.text(|p| {
+        editor.session(p).map_or_else(
+            || prism_nodes::default_name(p),
+            |s| super::graph_title(&s.graph, p),
+        )
+    });
     for (t, mut text) in texts.iter_mut() {
         let want = match t {
             TbText::Name => &title,
             TbText::Kind => &st,
             TbText::Compile => &compile_text,
             TbText::Zoom => &zoom,
+            TbText::Parent => &parent_text,
         };
         if text.0 != *want {
             text.0.clone_from(want);
@@ -1370,7 +1395,17 @@ fn on_action(
         WsAction::Redo => {
             out.write(NodesPanelCommand::Redo);
         }
-        WsAction::Tidy => {}
+        WsAction::Tidy => {
+            // The whole graph, or the selection when it holds two nodes or more.
+            let only = editor
+                .current()
+                .is_some_and(|s| s.selection.nodes.len() >= 2);
+            for mut c in &mut canvases {
+                if c.active {
+                    c.tidy_request = Some(only);
+                }
+            }
+        }
         WsAction::Minimap => {
             for mut c in &mut canvases {
                 if c.active {

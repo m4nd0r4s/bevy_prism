@@ -34,6 +34,7 @@ pub mod drawer;
 pub mod graphs;
 pub mod inspector;
 pub mod main_preview;
+pub mod trail;
 pub mod workspace;
 
 use bevy::input::keyboard::KeyCode;
@@ -331,12 +332,23 @@ fn overlay_keys(
     palettes: Query<&Palette>,
     menus: Query<(), With<crate::widgets::kit::menu::MenuRoot>>,
     mut menu_was_open: Local<bool>,
+    canvases: Query<&NodeCanvas>,
+    renames: Query<&crate::widgets::node_canvas::overlays::RenameBox>,
+    trail: Res<trail::GraphTrail>,
+    mut card_was_open: Local<bool>,
     mut out: MessageWriter<NodesUiCommand>,
 ) {
     let menu_open = !menus.is_empty();
     // (The replace first: `||` would skip it while a menu is open.)
     let was_open = std::mem::replace(&mut *menu_was_open, menu_open);
-    let menu_counts = menu_open || was_open;
+    // A card (the docs, the shortcuts), a rename and a subgraph's breadcrumb take the `Esc` first:
+    // it closes them, or goes back to the parent, and the workspace stays (a card closes in the
+    // same frame, so last frame's state counts too).
+    let card_open = canvases.iter().any(|c| c.docs_shown || c.shortcuts_open)
+        || renames.iter().any(|r| r.target.is_some())
+        || !trail.parents.is_empty();
+    let card_was = std::mem::replace(&mut *card_was_open, card_open);
+    let menu_counts = menu_open || was_open || card_open || card_was;
     let Some(keys) = keys else { return };
     if nodes_ui.canvas_open
         && keys.just_pressed(KeyCode::Escape)
@@ -388,6 +400,7 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<NodesUi>()
         .init_resource::<NodesTools>()
         .init_resource::<main_preview::MainPreviewState>()
+        .init_resource::<trail::GraphTrail>()
         .add_message::<NodesUiCommand>()
         .add_systems(
             Update,
@@ -397,6 +410,8 @@ pub(crate) fn build(app: &mut App) {
                 workspace::workspace_keys.before(palette_keys),
                 overlay_keys.before(palette_keys),
                 workspace::sync_workspace,
+                trail::enter_subgraph,
+                trail::trail_keys,
                 drawer::finish_pending,
                 drawer::report_outcome,
                 sync_pause,

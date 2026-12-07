@@ -315,6 +315,9 @@ fn ui_prefs_round_trip() {
         graph_overlay_mode: true,
         recents: vec!["panel.nodes".into()],
         usage: [("panel.nodes".to_string(), 3)].into_iter().collect(),
+        quick_recent: vec!["op:Mix".into(), "op:Mul".into()],
+        quick_favorites: vec!["op:Dot".into()],
+        quick_counts: [("op:Mix".to_string(), 2.5)].into_iter().collect(),
     };
     assert_eq!(UiPrefs::from_ron(&prefs.to_ron()).unwrap(), prefs);
     // Through a file, creating the folder.

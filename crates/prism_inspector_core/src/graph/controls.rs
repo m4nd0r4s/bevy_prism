@@ -46,6 +46,11 @@ pub enum ControlTarget {
         /// The node.
         node: String,
     },
+    /// Whether the node is muted (bypassed, M1).
+    Mute {
+        /// The node.
+        node: String,
+    },
     /// The mask of a `Swizzle`.
     Mask {
         /// The node.
@@ -120,6 +125,7 @@ impl ControlTarget {
             ControlTarget::Const { node }
             | ControlTarget::Input { node, .. }
             | ControlTarget::Label { node }
+            | ControlTarget::Mute { node }
             | ControlTarget::Mask { node }
             | ControlTarget::Condition { node }
             | ControlTarget::Property { node } => node,
@@ -367,6 +373,15 @@ pub fn node_controls(s: &Session, id: &str, ins: &[InPort]) -> Vec<Control> {
         },
         dimmed: node.label.is_none(),
     });
+    // An output node cannot be muted; every other has the switch.
+    if !node.op.is_output() {
+        out.push(Control {
+            target: ControlTarget::Mute { node: node_id() },
+            label: "mute".into(),
+            kind: ControlKind::Bool { value: node.mute },
+            dimmed: !node.mute,
+        });
+    }
     out
 }
 
@@ -437,6 +452,13 @@ pub fn control_command_with(
             ControlValue::Text(t) => Some(NodesPanelCommand::SetLabel {
                 node: id.clone(),
                 label: Some(t),
+            }),
+            _ => None,
+        },
+        ControlTarget::Mute { node: id } => match v {
+            ControlValue::Bool(b) => Some(NodesPanelCommand::SetMute {
+                nodes: vec![id.clone()],
+                mute: b,
             }),
             _ => None,
         },

@@ -33,7 +33,7 @@ use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::picking::events::{PointerClick, PointerDrag, PointerMove, PointerPress, PointerScroll};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextCursorStyle, Underline, UnderlineColor};
+use bevy::text::{EditableText, LineHeight, TextCursorStyle, Underline, UnderlineColor};
 use bevy::ui_widgets::TextInput;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{GraphEditor, NodesPanelCommand, PgraphIndex, Source, edit_env};
@@ -60,7 +60,7 @@ const HEAD_H: f32 = 22.0;
 /// Width of the list (the docs pane takes the rest).
 const LIST_W: f32 = 326.0;
 /// Signature rows the docs pane has.
-const SIG_ROWS: usize = 6;
+const SIG_ROWS: usize = 5;
 
 /// Asks the palette to open.
 #[derive(Clone, Debug)]
@@ -97,12 +97,13 @@ pub enum Line {
 #[derive(Clone, Copy, Debug)]
 struct SlotUi {
     root: Entity,
-    icon_box: Entity,
-    glyph: Entity,
+    /// The category icon: a text with a rounded fill, one entity.
+    icon: Entity,
+    /// The name: a text and two spans (before the match, the match, after it).
     seg: [Entity; 3],
     syn: Entity,
+    /// `-> t`: a text with a fill.
     tag: Entity,
-    tag_text: Entity,
     cat: Entity,
 }
 
@@ -231,21 +232,6 @@ impl Palette {
     /// The chip's name.
     pub fn chip_name(&self) -> &'static str {
         CHIPS[self.chip.min(CHIPS.len() - 1)]
-    }
-
-    /// How many entities the popup is made of (the root and everything under it).
-    pub fn entity_count(&self) -> usize {
-        // Counted by the spawn: the slots, chips and docs rows are pools.
-        1 + 5
-            + self.ui.chips.len() * 2
-            + 2
-            + 3
-            + self.ui.slots.len() * 9
-            + 2
-            + 5
-            + self.ui.sigs.len() * 5
-            + 3
-            + 12
     }
 
     fn set_chip(&mut self, i: usize) {
@@ -385,6 +371,17 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
     for (i, name) in CHIPS.iter().enumerate() {
         let chip = commands
             .spawn((
+                Text::new(if *name == "Favorites" {
+                    "\u{2606} Favorites".to_string()
+                } else {
+                    name.to_string()
+                }),
+                t.text_fixed(TextRole::CaptionStrong),
+                TextColor(t.color(token::TEXT_SECONDARY)),
+                TextLayout {
+                    linebreak: LineBreak::NoWrap,
+                    ..default()
+                },
                 Node {
                     height: Val::Px(20.0),
                     padding: UiRect::horizontal(Val::Px(8.0)),
@@ -393,6 +390,7 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
                     border_radius: BorderRadius::all(Val::Px(10.0)),
                     ..default()
                 },
+                LineHeight::Px(18.0),
                 BackgroundColor(t.color(token::SURFACE_HIGH)),
                 BorderColor::all(t.color(token::BORDER_SUBTLE)),
                 ChipButton(i),
@@ -401,22 +399,7 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
             ))
             .observe(on_chip_click)
             .id();
-        let text = commands
-            .spawn((
-                label(
-                    t,
-                    if *name == "Favorites" {
-                        "\u{2606} Favorites"
-                    } else {
-                        name
-                    },
-                    TextRole::CaptionStrong,
-                    t.color(token::TEXT_SECONDARY),
-                ),
-                ChildOf(chip),
-            ))
-            .id();
-        chips.push((chip, text));
+        chips.push((chip, chip));
     }
     let from_row = commands
         .spawn((
@@ -492,14 +475,20 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
             .observe(on_row_move)
             .observe(on_row_click)
             .id();
-        let icon_box = commands
+        let icon = commands
             .spawn((
+                Text::new(Icon::Sliders.glyph().to_string()),
+                t.fonts.icon(12.0),
+                LineHeight::Px(20.0),
+                TextColor(t.color(token::TEXT_SECONDARY)),
+                TextLayout {
+                    justify: Justify::Center,
+                    linebreak: LineBreak::NoWrap,
+                },
                 Node {
                     width: Val::Px(20.0),
                     height: Val::Px(20.0),
                     flex_shrink: 0.0,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
                     border_radius: BorderRadius::all(Val::Px(5.0)),
                     ..default()
                 },
@@ -508,48 +497,30 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
                 ChildOf(slot_root),
             ))
             .id();
-        let glyph = commands
+        // The name: a text and two spans, so a word is not split by the row's gap.
+        let name = commands
             .spawn((
-                t.fonts
-                    .icon_text(Icon::Sliders, 12.0, t.color(token::TEXT_SECONDARY)),
-                Pickable::IGNORE,
-                ChildOf(icon_box),
+                label(t, "", TextRole::Small, t.color(token::TEXT_SECONDARY)),
+                ChildOf(slot_root),
             ))
             .id();
-        let mut seg = [Entity::PLACEHOLDER; 3];
-        for (k, s) in seg.iter_mut().enumerate() {
-            *s = commands
-                .spawn((
-                    label(
-                        t,
-                        "",
-                        if k == 1 {
-                            TextRole::SmallStrong
-                        } else {
-                            TextRole::Small
-                        },
-                        t.color(token::TEXT_SECONDARY),
-                    ),
-                    ChildOf(slot_root),
-                ))
-                .id();
-        }
-        // The three segments of the name sit side by side with no gap.
-        let name_box = commands
+        let mid = commands
             .spawn((
-                Node {
-                    column_gap: Val::Px(0.0),
-                    ..default()
-                },
-                Pickable::IGNORE,
+                TextSpan::new(""),
+                t.text_fixed(TextRole::SmallStrong),
+                TextColor(t.color(token::TEXT_PRIMARY)),
+                ChildOf(name),
             ))
             .id();
-        // (The segments stay children of the row: with the gap above them, the row's own gap would
-        // split a word, so they are re-parented into one box.)
-        commands.entity(name_box).insert(ChildOf(slot_root));
-        for s in seg {
-            commands.entity(s).insert(ChildOf(name_box));
-        }
+        let post = commands
+            .spawn((
+                TextSpan::new(""),
+                t.text_fixed(TextRole::Small),
+                TextColor(t.color(token::TEXT_SECONDARY)),
+                ChildOf(name),
+            ))
+            .id();
+        let seg = [name, mid, post];
         let syn = commands
             .spawn((
                 label(t, "", TextRole::Caption, t.color(token::TEXT_TERTIARY)),
@@ -558,20 +529,14 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
             .id();
         let tag = commands
             .spawn((
+                label(t, "", TextRole::MonoSmall, t.color(token::TEXT_TERTIARY)),
                 Node {
                     padding: UiRect::horizontal(Val::Px(5.0)),
                     border_radius: BorderRadius::all(Val::Px(4.0)),
                     ..default()
                 },
                 BackgroundColor(t.color(token::SURFACE_HIGH)),
-                Pickable::IGNORE,
                 ChildOf(slot_root),
-            ))
-            .id();
-        let tag_text = commands
-            .spawn((
-                label(t, "", TextRole::MonoSmall, t.color(token::TEXT_TERTIARY)),
-                ChildOf(tag),
             ))
             .id();
         let cat = commands
@@ -586,12 +551,10 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
             .id();
         slots.push(SlotUi {
             root: slot_root,
-            icon_box,
-            glyph,
+            icon,
             seg,
             syn,
             tag,
-            tag_text,
             cat,
         });
     }
@@ -1196,6 +1159,7 @@ pub(crate) fn sync_palette(
     mut palettes: Query<(&mut Palette, &ChildOf)>,
     mut inputs: Query<&mut EditableText>,
     mut texts: Query<&mut Text>,
+    mut spans: Query<&mut TextSpan>,
     mut nodes: Query<&mut Node>,
     mut text_colors: Query<&mut TextColor>,
     mut backgrounds: Query<&mut BackgroundColor>,
@@ -1345,6 +1309,7 @@ pub(crate) fn sync_palette(
             &p,
             &theme,
             &mut texts,
+            &mut spans,
             &mut nodes,
             &mut text_colors,
             &mut backgrounds,
@@ -1355,6 +1320,14 @@ pub(crate) fn sync_palette(
 
 fn set_text(texts: &mut Query<&mut Text>, e: Entity, s: &str) {
     if let Ok(mut t) = texts.get_mut(e)
+        && t.0 != s
+    {
+        t.0 = s.to_string();
+    }
+}
+
+fn set_span(spans: &mut Query<&mut TextSpan>, e: Entity, s: &str) {
+    if let Ok(mut t) = spans.get_mut(e)
         && t.0 != s
     {
         t.0 = s.to_string();
@@ -1383,6 +1356,7 @@ fn draw(
     p: &Palette,
     theme: &PrismTheme,
     texts: &mut Query<&mut Text>,
+    spans: &mut Query<&mut TextSpan>,
     nodes: &mut Query<&mut Node>,
     colors: &mut Query<&mut TextColor>,
     backgrounds: &mut Query<&mut BackgroundColor>,
@@ -1445,13 +1419,13 @@ fn draw(
                 Color::NONE
             };
         }
-        for e in [slot.icon_box, slot.syn, slot.tag, slot.cat] {
+        for e in [slot.icon, slot.syn, slot.tag, slot.cat] {
             set_display(nodes, e, entry.is_some());
         }
-        set_display(nodes, slot.seg[1], entry.is_some());
-        set_display(nodes, slot.seg[2], entry.is_some());
         match line {
             Some(Line::Head(h)) => {
+                set_span(spans, slot.seg[1], "");
+                set_span(spans, slot.seg[2], "");
                 set_text(texts, slot.seg[0], h);
                 set_color(colors, slot.seg[0], theme.color(token::TEXT_TERTIARY));
                 continue;
@@ -1508,8 +1482,8 @@ fn draw(
         let ink = theme.color(token::TEXT_PRIMARY);
         let dim = theme.color(token::TEXT_SECONDARY);
         set_text(texts, slot.seg[0], &pre);
-        set_text(texts, slot.seg[1], &mid);
-        set_text(texts, slot.seg[2], &post);
+        set_span(spans, slot.seg[1], &mid);
+        set_span(spans, slot.seg[2], &post);
         set_color(
             colors,
             slot.seg[0],
@@ -1529,18 +1503,16 @@ fn draw(
                 .insert((Underline, UnderlineColor(accent)));
         }
         set_text(texts, slot.syn, &syn);
-        set_text(texts, slot.tag_text, &tag);
+        set_text(texts, slot.tag, &tag);
         set_display(nodes, slot.tag, !tag.is_empty());
         set_display(nodes, slot.syn, !syn.is_empty());
         set_text(texts, slot.cat, &cat_name);
         set_color(colors, slot.cat, cat_color);
-        if let Ok(mut b) = backgrounds.get_mut(slot.icon_box) {
+        if let Ok(mut b) = backgrounds.get_mut(slot.icon) {
             b.0 = mix_over(theme.color(token::SURFACE_HIGH), cat_color, 0.28);
         }
-        commands
-            .entity(slot.glyph)
-            .insert((Text::new(icon.glyph().to_string()), TextColor(cat_color)));
-        let _ = slot.glyph;
+        set_text(texts, slot.icon, &icon.glyph().to_string());
+        set_color(colors, slot.icon, cat_color);
     }
     // The scrollbar.
     let total = p.lines.len();

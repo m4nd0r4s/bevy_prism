@@ -95,6 +95,49 @@ pub enum InspectorAction {
     DeleteWire,
     /// Switches to the Graph tab.
     GraphTab,
+    /// Opens the node's menu (rename, mute, documentation, promote).
+    NodeMenu(String),
+    /// The node's documentation.
+    Docs(String),
+}
+
+/// What the reset arrow of an inspector row puts back (the row's control).
+#[derive(Component, Clone, Debug)]
+pub struct ResetTarget(pub ControlTarget);
+
+/// The reset arrow of a row of the node inspector: the control's default is no label, not muted,
+/// and no constant on the port (the port's own default then applies).
+fn on_row_reset(
+    ev: On<crate::widgets::kit::row::RowAction>,
+    targets: Query<&ResetTarget>,
+    mut out: MessageWriter<NodesPanelCommand>,
+) {
+    if ev.id.as_ref() != "reset" {
+        return;
+    }
+    let Ok(ResetTarget(t)) = targets.get(ev.entity) else {
+        return;
+    };
+    match t {
+        ControlTarget::Label { node } => {
+            out.write(NodesPanelCommand::SetLabel {
+                node: node.clone(),
+                label: None,
+            });
+        }
+        ControlTarget::Mute { node } => {
+            out.write(NodesPanelCommand::SetMute {
+                nodes: vec![node.clone()],
+                mute: false,
+            });
+        }
+        ControlTarget::Input { node, port } => {
+            out.write(NodesPanelCommand::Disconnect {
+                to: prism_inspector_core::graph::Target::new(node, port),
+            });
+        }
+        _ => {}
+    }
 }
 
 /// A button of a node's preview row: eye, size or shape.
@@ -351,7 +394,8 @@ fn hash_of<T: std::hash::Hash>(t: &T) -> u64 {
 // ---- rows --------------------------------------------------------------------------------------
 
 fn control_row(c: &mut Commands, theme: &PrismTheme, parent: Entity, id: &str, ctl: &Control) {
-    let (_, slot) = spawn_property_row(
+    // A value that is not the default has the modified dot and a reset arrow (prism-az1.83).
+    let (row, slot) = spawn_property_row(
         c,
         theme,
         parent,
@@ -359,8 +403,12 @@ fn control_row(c: &mut Commands, theme: &PrismTheme, parent: Entity, id: &str, c
         &ctl.label,
         Pillar::Graph,
         None,
-        RowInit::default(),
+        RowInit {
+            modified: Some(!ctl.dimmed),
+            ..default()
+        },
     );
+    c.entity(row).try_insert(ResetTarget(ctl.target.clone()));
     c.entity(slot).try_insert(Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
@@ -465,6 +513,7 @@ fn header_card(
     tone: bevy::feathers::theme::ThemeToken,
     title: &str,
     subtitle: &str,
+    node: Option<&str>,
 ) {
     let card = c
         .spawn((
@@ -525,6 +574,17 @@ fn header_card(
         tid("nodes.inspector.title"),
         ChildOf(col),
     ));
+    let sub = c
+        .spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(6.0),
+                ..default()
+            },
+            inert(),
+            ChildOf(col),
+        ))
+        .id();
     c.spawn((
         Text::new(subtitle),
         theme.text(TextRole::Small),
@@ -534,8 +594,38 @@ fn header_card(
             ..default()
         },
         inert(),
-        ChildOf(col),
+        ChildOf(sub),
     ));
+    if let Some(id) = node {
+        // The docs link next to the kind, and the `...` menu at the card's right (§4.6 header).
+        let docs = action_button(
+            c,
+            theme,
+            sub,
+            "nodes.inspector.docs".into(),
+            "docs",
+            Some(Icon::Book),
+            InspectorAction::Docs(id.to_string()),
+            ButtonKind::Ghost,
+            Some(
+                Tooltip::new("Documentation")
+                    .body("What the node does and what it takes.")
+                    .kbd("F1"),
+            ),
+        );
+        let _ = docs;
+        action_button(
+            c,
+            theme,
+            card,
+            "nodes.inspector.menu".into(),
+            "",
+            Some(Icon::More),
+            InspectorAction::NodeMenu(id.to_string()),
+            ButtonKind::Ghost,
+            Some(Tooltip::new("More").body("Rename, mute, documentation, promote constants.")),
+        );
+    }
 }
 
 fn is_open(ui: &NodesUi, id: &str, default: bool) -> bool {
@@ -609,6 +699,7 @@ fn build_graph_tab(
                 .as_ref()
                 .map_or(String::new(), |h| format!(" · host {h}"))
         ),
+        None,
     );
     if nothing_selected {
         caption(
@@ -695,6 +786,7 @@ fn build_node(
         cat.token.clone(),
         &title,
         &format!("{} · {}", cat.name, node.op.name()),
+        Some(id),
     );
     let bar = button_row(c, parent);
     action_button(
@@ -876,7 +968,7 @@ fn build_node(
                 } else if let Some(ctl) = inputs_c.iter().find(
                     |x| matches!(&x.target, ControlTarget::Input { port: p, .. } if p == port),
                 ) {
-                    let (_, slot) = spawn_property_row(
+                    let (row, slot) = spawn_property_row(
                         c,
                         &th,
                         parent,
@@ -884,8 +976,12 @@ fn build_node(
                         port,
                         Pillar::Graph,
                         None,
-                        RowInit::default(),
+                        RowInit {
+                            modified: Some(!ctl.dimmed),
+                            ..default()
+                        },
                     );
+                    c.entity(row).try_insert(ResetTarget(ctl.target.clone()));
                     c.entity(slot).try_insert(Node {
                         flex_grow: 1.0,
                         flex_basis: Val::Px(0.0),
@@ -1037,6 +1133,7 @@ fn build_property(
             users.len(),
             if users.len() == 1 { "" } else { "s" }
         ),
+        None,
     );
     let bar = button_row(c, parent);
     action_button(
@@ -1102,6 +1199,7 @@ fn build_multi(c: &mut Commands, theme: &PrismTheme, parent: Entity, nodes: &[St
         token::ACCENT_GRAPH,
         &format!("{} nodes selected", nodes.len()),
         "Shared actions",
+        None,
     );
     let bar = button_row(c, parent);
     for (id, label, icon, action) in [
@@ -1178,6 +1276,7 @@ fn build_group_or_note(
         token::ACCENT_GRAPH,
         &title,
         if note.is_some() { "Note" } else { "Group" },
+        None,
     );
     let controls: Vec<Control> = targets
         .iter()
@@ -1228,6 +1327,7 @@ fn build_wire(
             format!("{} wires", wires.len())
         },
         "Connection",
+        None,
     );
     for (i, (ends, ty, conv)) in info.iter().enumerate() {
         text_row(
@@ -1269,6 +1369,11 @@ fn build_wire(
         ButtonKind::Secondary,
         None,
     );
+}
+
+/// A type in a chip: `vec4` is `v4` (the mockup's `v4→v3`).
+fn tiny(ty: Option<Ty>) -> String {
+    short(ty).replace("vec", "v")
 }
 
 fn short(ty: Option<Ty>) -> String {
@@ -1411,7 +1516,11 @@ pub(crate) fn update(
                                     prism_nodes::edit::Accepts::Fixed(f) => short(Some(f)),
                                     _ => "f32".into(),
                                 };
-                                Some(format!("{} → {to}", short(Some(t))))
+                                Some(format!(
+                                    "{}\u{2192}{}",
+                                    tiny(Some(t)),
+                                    to.replace("vec", "v")
+                                ))
                             });
                             let label = s.graph.node(src).map_or_else(
                                 || src.clone(),
@@ -1735,11 +1844,37 @@ fn on_action(
     mut ui: MessageWriter<NodesUiCommand>,
     mut pv: MessageWriter<PreviewCommand>,
     mut toasts: Commands,
+    mut canvases: Query<(Entity, &mut crate::widgets::node_canvas::NodeCanvas)>,
+    rects: Query<(&bevy::ui::ComputedNode, &bevy::ui::UiGlobalTransform)>,
 ) {
     let Ok(a) = actions.get(ev.entity) else {
         return;
     };
     match a.clone() {
+        InspectorAction::Docs(id) => {
+            for (_, mut c) in &mut canvases {
+                c.docs_request = Some(id.clone());
+            }
+        }
+        InspectorAction::NodeMenu(id) => {
+            // The node's menu of the canvas, under the button.
+            let Some((viewport, _)) = canvases.iter().next() else {
+                return;
+            };
+            let at = rects.get(ev.entity).map_or(Vec2::ZERO, |(n, t)| {
+                let k = n.inverse_scale_factor;
+                let size = n.size() * k;
+                t.translation * k + Vec2::new(-size.x * 0.5, size.y * 0.5)
+            });
+            toasts.queue(move |w: &mut World| {
+                crate::widgets::node_canvas::hover::open(
+                    w,
+                    viewport,
+                    crate::widgets::node_canvas::hover::MenuTarget::Node(id),
+                    at,
+                );
+            });
+        }
         InspectorAction::Pin(id) => {
             let now = previews.sphere_node.as_deref() == Some(id.as_str());
             pv.write(PreviewCommand::PreviewNode {
@@ -1915,5 +2050,6 @@ pub(crate) fn build_observers(app: &mut App) {
     app.add_observer(on_tab_click)
         .add_observer(on_action)
         .add_observer(on_preview_choice)
+        .add_observer(on_row_reset)
         .add_observer(on_category);
 }

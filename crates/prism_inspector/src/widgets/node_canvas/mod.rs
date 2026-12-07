@@ -267,7 +267,7 @@ pub struct NodeCanvas {
     /// The documentation of a quick-add entry to show (`F1` in the popup).
     pub(crate) docs_card: Option<palette::DocCard>,
     /// The docs popup is shown / asked to close.
-    pub(crate) docs_shown: bool,
+    pub docs_shown: bool,
     pub(crate) docs_close: bool,
     /// The rename box, the docs popup and the shortcuts overlay (spawned with the canvas).
     pub(crate) overlays: Option<overlays::Overlays>,
