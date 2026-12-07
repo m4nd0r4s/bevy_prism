@@ -1772,14 +1772,16 @@ fn u7_workspace(add: &mut dyn FnMut(u32, Step)) {
     use bevy_prism::inspector::widgets::kit::{MenuChosen, TooltipState};
     use prism_nodes::{Graph, Kind, Node};
     let _ = TooltipState::default;
-    // A new graph with an output and nothing else.
+    // A new graph with an output and nothing else. It is opened under the path of a file that
+    // exists (`graph_editor.pgraph`): a path with no file makes the asset server and the shader
+    // cache log `unresolved import`, which the gate treats as a failure.
     add(
         4,
         Box::new(|w| {
             let mut g = Graph::new("u7_workspace", Kind::Surface);
             g.nodes.push(Node::new("out", prism_nodes::Op::SurfaceOutput).at(560.0, 120.0));
             w.write_message(NodesPanelCommand::OpenGraph {
-                path: "materials/u7_workspace.pgraph".into(),
+                path: "materials/graph_editor.pgraph".into(),
                 graph: Box::new(g),
             });
             w.write_message(PreviewCommand::SetEnabled(true));
@@ -2169,7 +2171,7 @@ fn u7_pictures(add: &mut dyn FnMut(u32, Step)) {
             w.write_message(NodesPanelCommand::Undo);
             let g = prism_nodes::parse(U7_BROKEN).expect("parses");
             w.write_message(NodesPanelCommand::OpenGraph {
-                path: "materials/u7_broken.pgraph".into(),
+                path: "materials/graph_preview/texture_chain.pgraph".into(),
                 graph: Box::new(g),
             });
         }),
