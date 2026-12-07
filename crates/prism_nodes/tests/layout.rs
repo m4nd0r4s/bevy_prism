@@ -202,7 +202,9 @@ fn the_result_does_not_depend_on_the_positions_nor_the_order_of_the_nodes() {
 /// The rock's Tidy as text: `id x y`, sorted by id.
 fn rock_tidy() -> (Graph, Graph) {
     let (lib, store) = (common::lib(), store());
-    let before = read("materials/rock_graph.pgraph");
+    // (The file's own layout is the tidied one now: the input is the rock scattered.)
+    let mut before = read("materials/rock_graph.pgraph");
+    scatter(&mut before, 5);
     let size = sizes(&before, &lib, &store);
     let opts = TidyOptions {
         keep_anchor: false,

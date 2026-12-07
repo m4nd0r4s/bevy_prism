@@ -1,7 +1,8 @@
 //! Tidy and Straighten, the layout commands of the node editor (proposal §4.1 "Auto-layout", M4).
 //!
 //! **Tidy** is a layered layout (Sugiyama, simplified): the columns are the longest path from the
-//! sources (sources at the left, output nodes in the last column), the order inside a column comes
+//! sources (sources at the left, but one that feeds a late node is moved next to its first reader;
+//! output nodes in the last column), the order inside a column comes
 //! from barycenter sweeps over the layered graph (long wires get a virtual node per column they
 //! cross, so they take part in the ordering), the vertical position of every node is the
 //! closest one to the median of its neighbours that keeps the gaps (an isotonic regression per
@@ -450,6 +451,15 @@ pub fn tidy(
             .map(|&p| layer[p] + 1)
             .max()
             .unwrap_or(0);
+    }
+    // A source goes next to its first reader, not to the left edge: a `Property` of the rock that
+    // feeds a node ten columns in would otherwise draw a wire across the whole graph.
+    for v in 0..n {
+        if dag.preds[v].is_empty()
+            && let Some(first) = dag.succs[v].iter().map(|&w| layer[w]).min()
+        {
+            layer[v] = first.saturating_sub(1).max(layer[v]);
+        }
     }
     let is_end =
         |v: usize| graph.nodes[scope[v]].op.is_output() && dag.succs[v].is_empty() && !isolated[v];
