@@ -207,7 +207,9 @@ fn a_group_is_created_colored_moved_and_takes_and_loses_nodes() {
     with_canvas(&mut ui, |c| {
         let size = c.size;
         c.cancel_frame_all();
-        c.set_view(1.0, size * 0.5 - frame.center());
+        // (The frame is wider than the canvas: the view is on its right end, where the dots are.)
+        let focus = Vec2::new(frame.max.x - 150.0, frame.center().y);
+        c.set_view(1.0, size * 0.5 - focus);
     });
     ui.wait_frames(4);
     // Select it with a click on its title bar (a point of it no wire crosses); the color dots
@@ -241,7 +243,10 @@ fn a_group_is_created_colored_moved_and_takes_and_loses_nodes() {
                         false
                     ),
                     prism_inspector::widgets::node_canvas::geom::Hit::Group(_)
-                ) {
+                ) && {
+                    let v = c.to_view(p);
+                    v.x > 24.0 && v.x < c.size.x - 24.0 && v.y > 8.0 && v.y < c.size.y - 8.0
+                } {
                     found = Some(c.to_view(p));
                     break;
                 }

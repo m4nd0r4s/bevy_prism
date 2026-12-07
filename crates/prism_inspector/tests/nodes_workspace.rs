@@ -786,7 +786,8 @@ fn drawn_nodes(ui: &mut UiDriver) -> Vec<(String, Rect)> {
 /// canvas was closed and opened again.
 #[test]
 fn every_node_of_the_texture_chain_is_drawn_inside_the_canvas_at_fit() {
-    let Some(mut ui) = rig("ws_every_node") else {
+    // (A wide window: the tidied chain is 2,720 units long and the canvas stops at a zoom of 0.25.)
+    let Some(mut ui) = workspace_rig("ws_every_node", Vec2::new(1800.0, 860.0), 1.0, FILES) else {
         return;
     };
     open_nodes(&mut ui, 3);
