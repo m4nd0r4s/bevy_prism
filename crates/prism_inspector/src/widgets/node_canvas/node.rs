@@ -15,7 +15,7 @@
 //!
 //! Nothing here has an observer: the canvas hit-tests on the CPU ([`super::geom::hit_test`]).
 //! Below zoom 0.4 a node is its title bar with the category icon and a tick for each port; a node
-//! the view does not reach is not spawned at all ([`super::sync`]).
+//! the view does not reach is not spawned at all (`super::sync`).
 
 use bevy::feathers::theme::ThemeToken;
 use bevy::prelude::*;

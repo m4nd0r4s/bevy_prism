@@ -301,7 +301,7 @@ impl NodeCanvas {
         self.sync.category_of(id)
     }
 
-    /// How many wires flow now (animated wires, at most [`sync::MAX_FLOWING`]).
+    /// How many wires flow now (animated wires, at most `sync::MAX_FLOWING`).
     pub fn flowing_wires(&self) -> usize {
         self.sync.flowing
     }
