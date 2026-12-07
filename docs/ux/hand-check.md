@@ -281,7 +281,7 @@ Do: with the pointer over the canvas press `Tab`, then (after `Esc`) tap `Space`
 
 Pass looks like: the popup appears in one frame at the pointer and stays inside the canvas, the matched letters are underlined, the highlight follows the arrows and the pointer, `Tab` completes the way the footer says, `lerp` finds Mix, a typed number or hex makes a constant, a wire-drop creates the node already connected to the input the row named, the list scrolls by rows under the wheel and by pixels under the trackpad and never snaps back, and typing never lags.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: the author's hand check (2026-12-07): passed.
 
 ### 2.2 Editing on the canvas: rename, notes, groups
 
@@ -289,7 +289,7 @@ Do: double click a node's title (and press `F2` on a selected node): type a name
 
 Pass looks like: the text field sits where the title is at every zoom, `Enter` commits one undo step (check the History tab), `Esc` cancels, `Enter` in a note is a new line and `Cmd+Enter` or a click away commits, a group's frame follows its members in steps of 16 units, and a node dragged out or in changes the group.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: the author's hand check (2026-12-07): passed.
 
 ### 2.3 Mute, Tidy, Surface Output, docs, key maps, breadcrumbs
 
@@ -297,11 +297,21 @@ Do: select a node in the middle of the chain (`Blend Overlay`) and press `M`: lo
 
 Pass looks like: a muted node is unmistakable (hatched header, veiled body, dashed wires) and the sphere shows the pass-through; Tidy leaves no overlap, reads left to right with a source next to its first reader, undoes as one step and moves in a short animation (instant with reduce motion); every key of a map does what `docs/guide/inspector.md` ("The key maps") says; the docs card and the overlay close with `Esc` without closing the workspace.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: the author's hand check (2026-12-07): passed.
 
 ### U7 re-check (prism-az1.79, .80, .81) with the new quick-add and the tidied rock
 
 Do again U7.1, U7.2 (the quick-add scrolls: it is the new popup, scrolled as in 2.1) and U7.3 (coming back to the tidied `rock_graph`) from "U7 re-check" above.
+
+Verdict: [x] pass [ ] meh [ ] fail. Notes: the author's hand check (2026-12-07): passed. One thing found while in the workspace: resizing the main preview in the right zone turned it black until a few clicks on it (prism-az1.101, fixed in U8s, re-check below).
+
+### U8s re-check: the main preview after a resize (prism-az1.101)
+
+*(available from U8s)* Same window as above. Double click `texture_chain`, open the workspace (double click in the Nodes tab, or the toolbar's expand).
+
+Do: click the **size chip** on the main preview's corner (`S`, `M`, `L`) three times, waiting a second between clicks; drag the zone's left edge to a wider and a narrower zone (360 to 960 px); resize the window by its corner; `Cmd+K`, "Zone width: 720" and "Zone width: 420".
+
+Pass looks like: the picture of the mesh is back within a blink after every one of those, with no click on it. It must never stay black or empty, and an idle preview must still cost nothing (the status bar's frame time does not climb; the camera sleeps again 24 frames after the last change).
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 

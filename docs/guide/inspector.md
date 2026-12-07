@@ -21,13 +21,13 @@ bevy_prism = { path = "…", features = ["inspector"] }
 cargo run -p bevy_prism --example grass --features inspector
 ```
 
-The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug` and `assets`. With it, `PrismPlugins` already includes `InspectorPlugin`: there is nothing to register.
+The feature pulls in `bevy/ui` and `bevy/bevy_feathers` and also enables `debug` and `assets`. With it, `PrismPlugins` already includes `InspectorPlugin`: there is nothing to register. A host that decides when the shell exists, or that adds pages of its own, can [take it out of the group](#disabling-the-inspector).
 
 | Key | Effect |
 |---|---|
 | `F12` | shows/hides the inspector |
 | `Cmd+K` (`Ctrl+K`) | the command palette (opens the inspector too) |
-| `Ctrl+1` to `Ctrl+6` | Materials, Textures, Compute, Nodes, VFX, Problems |
+| `Ctrl+1` to `Ctrl+6` | Materials, Textures, Compute, Nodes, VFX, Problems (and `Ctrl+7` to `Ctrl+9` for the first groups a host adds) |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | next and previous group |
 | `Ctrl+J` | the bottom drawer |
 | `Cmd+,` | settings |
@@ -65,6 +65,91 @@ The panel is as tall as the window (it follows a resize). Each panel scrolls ver
 - **The bottom drawer** (`Ctrl+J`) has Problems (the error log), Code (a placeholder until U7) and **History** (the undo steps of the page that is open, §1.4). Its top edge resizes it.
 - **The status bar replaces the Debug bar.** Left: the **view mode** (a chip; click for a menu of the modes, `F5` cycles), the selection, the pixel you last clicked on the scene (hover for the whole pixel report) and, with the detector on, the **NaN** count. Center: the graph's compile state (`compiled 0.4 ms`, `applying…` while a compile waits to reach the material, `paused`, `compile error`), the number of unsaved edits, the GPU total of the jobs. Right: the errors (opens Problems), the **frame time and the inspector's own cost** (`16.6 ms · UI 0.8`), the drawer toggle, the notification **bell** and the **settings** gear. The Debug bar's other buttons are commands: `Toggle NaN detector` (`F6`), `Go to first NaN` (`F7`), `Clear pixel selection`.
 - **Closed means free.** Closing the inspector despawns the whole shell and the page; opening builds the shell at once and the page over the next frames behind a skeleton; leaving a page despawns it, so only one page exists at a time. A panel that remembers what it built must forget it when its page is built again (`InspectorUi::rebuilt`).
+
+### Host pages: a host adds its own pages and groups
+
+An application built on Prism (the Studio) puts **its own pages in the same shell**, with no change in Prism. Prism's six groups and nine pages are registered through the same calls ([`PageRegistry`](../../crates/prism_inspector/src/shell/registry.rs) makes them first, so they keep the first six tabs and `Ctrl+1` to `Ctrl+6`):
+
+```rust
+use bevy::prelude::*;
+use prism_inspector::fonts::Icon;
+use prism_inspector::shell::{Group, GroupSpec, Page, RegisterPage};
+
+fn plugin(app: &mut App) {
+    app.register_group(GroupSpec::new("studio", "Studio", Icon::Tree)) // a tab: Ctrl+7
+        .register_page(
+            Page::new("studio.hierarchy", "Hierarchy", Group::new("studio"))
+                .icon(Icon::Tree)
+                .shortcut("Ctrl+Shift+H") // while the inspector is open
+                .body(|world, body| {
+                    // Called when the page is shown, with the container the shell made for it.
+                    world.spawn((Text::new("the scene tree"), ChildOf(body)));
+                }),
+        )
+        // A page can also go into a group of Prism's: a fourth sub-tab of Compute.
+        .register_page(Page::new("studio.console", "Console", Group::Compute).icon(Icon::Terminal));
+}
+```
+
+`cargo run -p prism_inspector --example host_pages` is this, running (with `HOST_PAGES_CHECK=1` it checks itself and exits).
+
+- **A group is a tab**: an id, a title, an icon and a pillar for its accent (`GroupSpec::pillar`). It gets `Ctrl+N` by position up to nine. A group with more than one page shows the sub-tab strip, and each group remembers the page it was left on.
+- **A page** has an id (unique; use `studio.hierarchy`, not a bare word, to stay clear of Prism's), a title, an optional sub-tab label (`sub_title`), an icon, a group, an optional shortcut (`Ctrl+Shift+H`, `Cmd+1`, `Alt+F2`: see `Chord::parse`) and a body. Every page has a palette command: `Open panel: Studio` for a group, `Compute: Console` for a page in a group with siblings.
+- **Lazy and free.** Nothing of a host page exists until it is shown. Showing it takes the same three frames as Prism's pages (a skeleton first, then the container, then your function is called, with the container entity); leaving it or closing the inspector despawns the container and everything you put under it. The container carries `HostPageBody(page)` so your own systems can find it. `InspectorUi::epoch(page)` says how many times it was built.
+- **Badge and selection.** A host tells the shell what it cannot read through the `PageStatus` resource: `set_badge(group, Badge::Count(3, true))` for the tab (a dot or a count), `set_selection(page, "Cube")` for the end of the breadcrumb. Prism's own groups compute theirs from the model.
+- **Saved layout.** `.prism/ui.ron` keeps `last_panel` and, per group, the page it was left on, by **id**. Prism's ids are its old titles (`Compute`, `Buffers`, `VFX`, `Errors`...), so files written before the registry load as they are (and a lower-case title answers too). A name that no registered page answers to (a host page the host no longer registers) is ignored and stays in the file, and a host that registers after the layout was read gets its saved page when it registers.
+- **Registering later.** `register_page_in(world, page)` and `register_group_in` do the same in a running world; an open shell makes its tab strip again.
+- **The order.** Groups appear in the order registered, after Prism's. Registering the same id again replaces it in place.
+
+Prism's pages that read the model (Materials, Compute, ...) keep working as they were: the registry decides *which pages the shell has*, not what a page of Prism's shows.
+
+### Disabling the inspector
+
+With the `inspector` feature, `PrismPlugins` includes `InspectorPlugin` (and with it `F12`). A host that owns when the shell exists takes it out of the group (Bevy's own `PluginGroupBuilder::disable`) and adds it itself, or never:
+
+```rust
+use bevy::prelude::*;
+use bevy_prism::PrismPlugins;
+use bevy_prism::inspector::InspectorPlugin;
+
+App::new()
+    .add_plugins(DefaultPlugins)
+    // Everything of Prism but the shell: no `InspectorUi`, no `F12`, nothing of the inspector's
+    // systems, resources or messages.
+    .add_plugins(PrismPlugins.build().disable::<InspectorPlugin>())
+    // The host's own moment, with its own pages registered before or after:
+    // .add_plugins(InspectorPlugin)
+    .run();
+```
+
+`InspectorPlugin` reads the shader errors of Prism's own plugins, so add it after `PrismPlugins` (it is in the group, which is why disabling works without any other change). Without the `inspector` feature there is nothing to disable. `tests/inspector_opt_out.rs` of `bevy_prism` checks the three cases (the default group, the group without it, the host adding it later).
+
+### Editor-owned assets
+
+An editor built on Prism draws into the world the game lives in: pick proxies with a `StandardMaterial` of their own, a viewport image, a gizmo mesh. The Materials, Textures and Buffers pages would list them. Mark what the editor owns (`prism_gpu`, re-exported by `bevy_prism::prelude`):
+
+```rust
+use bevy::prelude::*;
+use bevy_prism::prelude::*;
+
+fn spawn_proxy(
+    mut commands: Commands,
+    mut editor: ResMut<EditorAssets>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    // Made and marked: the Materials page does not list it (nor the palette's "go to").
+    let pick = editor.add(&mut materials, StandardMaterial::default());
+    // An entity the editor owns: the VFX and Compute pages skip it if it is one of theirs.
+    commands.spawn((EditorOwned, Mesh3d(meshes.add(Cuboid::default())), MeshMaterial3d(pick)));
+}
+```
+
+`EditorAssets` (a resource, weak ids) hides assets from Materials (Bevy's, Prism's typed and dynamic), Textures and Buffers; `EditorOwned` (a component) hides a `VfxPlayer`, a `ParticleEmitter` or a compute job from the VFX and Compute pages. `EditorAssets::unmark_id` lists an asset again. Neither changes how the asset or entity works.
+
+### Reflection: what BRP and the Studio see
+
+Prism's public components with plain data derive `Reflect` and are in the `TypeRegistry` (so `registry.schema` of BRP lists them, and a scene or an editor can add and edit them): `VfxPlayer`, `ParticleEmitter`, `ParticleCollider`, `ForceField`, `DynamicMaterial3d` and `DynamicMaterial2d` with `DynamicInstance`, `GpuInstanceMaterial`, the job components (`Dispatch`, `RunEvery`, `RunOnce`, `RunManual`, `RunOnChange`, `Paused`, `PipelinePolicy`, `JobOrder`, `JobStatus`), `GpuStage`, `GpuLabel`, `GpuOrder`, `DebugWatch`, `CameraShake`, `PostPulseTarget`, `PostWeight`, `EditorOwned` and the value types they hold. Runtime plumbing is `reflect(ignore)`: a `VfxPlayer`'s typed parameter struct and pending requests, a `ParticleEmitter`'s source (an `Emitter` builder: an emitter made from a schema has none and logs one error), a `DebugWatch`'s index function. The components that hold GPU buffers or closures (`GpuInstances`, `GpuMesh`, `InstancedMaterial`, `ComputeJob`, the kernels, the generated `<Type>Instance` components...) are not reflected; they are tracked as read-only mirrors in bead prism-az1.103. `tests/reflect_registry.rs` of `bevy_prism` walks the registry of a real app.
 
 ### 1.2 The command palette
 
