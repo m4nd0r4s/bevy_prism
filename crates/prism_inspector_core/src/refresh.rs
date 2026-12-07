@@ -10,7 +10,7 @@ use bevy::text::FontAtlasSet;
 use prism_asset::doc::MatDoc;
 use prism_asset::{DynamicAsset, DynamicSurfaceMaterial, MatStore};
 use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
-use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
+use prism_compute::{Dispatch, JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
 use prism_gpu::{EditorAssets, EditorOwned, GpuBytesMirror, ReadbackError, buffer_element};
 use prism_graph::{GpuAccesses, GpuResource, NodeKind, PrismGraph, Scope};
 use prism_material::SurfaceMaterialTypes;
@@ -451,7 +451,41 @@ type JobQuery<'a> = (
     Option<&'a GpuAccesses>,
     Has<Paused>,
     Has<Quarantined>,
+    Option<&'a Dispatch>,
 );
+
+/// A dispatch as the job list shows it: `64 × 1 × 1 threads`, `1,000,000 elements`.
+fn describe_dispatch(world: &World, d: Option<&Dispatch>) -> String {
+    let v = |v: UVec3| format!("{} × {} × {}", v.x, v.y, v.z);
+    match d {
+        None => "—".into(),
+        Some(Dispatch::Threads(t)) => format!("{} threads", v(*t)),
+        Some(Dispatch::Workgroups(g)) => format!("{} groups", v(*g)),
+        Some(Dispatch::PerElement { buffer, elem_size }) => {
+            let size = world
+                .get_resource::<Assets<ShaderBuffer>>()
+                .and_then(|a| a.get(buffer))
+                .map(|b| match &b.data {
+                    ShaderBufferData::Uninitialized(n) => *n,
+                    ShaderBufferData::Initialized { buffer_size, .. } => *buffer_size,
+                });
+            match size {
+                Some(n) => format!("{} elements", n / (*elem_size).max(1)),
+                None => "per element".into(),
+            }
+        }
+        Some(Dispatch::PerPixel(image)) => {
+            match world
+                .get_resource::<Assets<Image>>()
+                .and_then(|a| a.get(image))
+            {
+                Some(i) => format!("{} × {} pixels", i.width(), i.height()),
+                None => "per pixel".into(),
+            }
+        }
+        Some(Dispatch::Indirect { .. }) => "indirect".into(),
+    }
+}
 
 fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
     let timings = world.get_resource::<PrismTimings>().cloned();
@@ -465,43 +499,47 @@ fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
     let mut q = world.query_filtered::<JobQuery, Without<EditorOwned>>();
     let mut out: Vec<JobEntry> = q
         .iter(world)
-        .map(|(entity, status, schedule, acc, paused, quarantined)| {
-            let name = schedule
-                .map(|s| s.name.clone())
-                .filter(|n| !n.is_empty())
-                .or_else(|| acc.map(|a| a.kind_name.to_string()))
-                .unwrap_or_else(|| format!("job#{}", entity.index()));
-            let gpu_ms = timings
-                .as_ref()
-                .and_then(|t| t.get(&name))
-                .map(|t| t.gpu_ms);
-            let hist = state.history.entry(entity).or_default();
-            if fresh && let Some(ms) = gpu_ms {
-                hist.push_back(ms as f32);
-                if hist.len() > HISTORY {
-                    hist.pop_front();
+        .map(
+            |(entity, status, schedule, acc, paused, quarantined, dispatch)| {
+                let name = schedule
+                    .map(|s| s.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| acc.map(|a| a.kind_name.to_string()))
+                    .unwrap_or_else(|| format!("job#{}", entity.index()));
+                let gpu_ms = timings
+                    .as_ref()
+                    .and_then(|t| t.get(&name))
+                    .map(|t| t.gpu_ms);
+                let hist = state.history.entry(entity).or_default();
+                if fresh && let Some(ms) = gpu_ms {
+                    hist.push_back(ms as f32);
+                    if hist.len() > HISTORY {
+                        hist.pop_front();
+                    }
                 }
-            }
-            let history: Vec<f32> = hist.iter().copied().collect();
-            let mean_ms = (!history.is_empty())
-                .then(|| history.iter().map(|&v| f64::from(v)).sum::<f64>() / history.len() as f64);
-            JobEntry {
-                entity,
-                name,
-                kind: acc.map_or_else(String::new, |a| a.kind_name.to_string()),
-                status: status.clone(),
-                stage: schedule.filter(|s| s.scheduled).map(|s| s.stage),
-                per_view: acc.is_some_and(|a| a.scope == Scope::PerView),
-                paused,
-                quarantined,
-                gpu_ms,
-                mean_ms,
-                history,
-                resources: acc
-                    .map(|a| a.accesses.iter().map(|(r, _)| r.short_name()).collect())
-                    .unwrap_or_default(),
-            }
-        })
+                let history: Vec<f32> = hist.iter().copied().collect();
+                let mean_ms = (!history.is_empty()).then(|| {
+                    history.iter().map(|&v| f64::from(v)).sum::<f64>() / history.len() as f64
+                });
+                JobEntry {
+                    entity,
+                    name,
+                    kind: acc.map_or_else(String::new, |a| a.kind_name.to_string()),
+                    dispatch: describe_dispatch(world, dispatch),
+                    status: status.clone(),
+                    stage: schedule.filter(|s| s.scheduled).map(|s| s.stage),
+                    per_view: acc.is_some_and(|a| a.scope == Scope::PerView),
+                    paused,
+                    quarantined,
+                    gpu_ms,
+                    mean_ms,
+                    history,
+                    resources: acc
+                        .map(|a| a.accesses.iter().map(|(r, _)| r.short_name()).collect())
+                        .unwrap_or_default(),
+                }
+            },
+        )
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     let live: Vec<Entity> = out.iter().map(|j| j.entity).collect();

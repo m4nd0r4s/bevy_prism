@@ -13,7 +13,6 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_gpu::TextureFormat;
 use prism_inspector::widgets::*;
-use prism_inspector_core::{GraphNodeInfo, GraphSnapshot};
 use prism_test::GpuTestContext;
 
 fn ctx(name: &str) -> Option<GpuTestContext> {
@@ -229,128 +228,6 @@ fn widget_tree() {
         Display::Flex
     );
     assert!(gpu.world().get::<TreeNode>(e).unwrap().expanded);
-}
-
-#[test]
-fn widget_graph_view_layers() {
-    let Some(mut gpu) = ctx("widget_graph_view_layers") else {
-        return;
-    };
-    let r = root(&mut gpu);
-    let view = with_commands(&mut gpu, |c, _| {
-        spawn_graph_view(c, r, Val::Px(600.0), Val::Px(300.0))
-    });
-    let node = |name: &str, rank| GraphNodeInfo {
-        name: name.into(),
-        kind: "dispatch".into(),
-        stage: prism_graph::GpuStage::FrameStart,
-        rank,
-        batch: 0,
-        inferred: false,
-    };
-    let g = GraphSnapshot {
-        nodes: vec![
-            node("reset", 0),
-            node("cull", 1),
-            node("audit", 2),
-            node("grass", 3),
-        ],
-        edges: vec![
-            (0, 1, "RAW counts".into()),
-            (1, 2, "RAW visible".into()),
-            (1, 3, "RAW visible".into()),
-        ],
-        diagnostics: vec![],
-    };
-    gpu.world_mut().get_mut::<GraphView>(view).unwrap().graph = g;
-    gpu.update_n(2);
-    let boxes: Vec<GraphBox> = {
-        let w = gpu.world_mut();
-        w.query::<&GraphBox>().iter(w).copied().collect()
-    };
-    let lines = {
-        let w = gpu.world_mut();
-        w.query::<&GraphLine>().iter(w).count()
-    };
-    assert_eq!((boxes.len(), lines), (4, 3));
-    let layer = |i| boxes.iter().find(|b| b.node == i).unwrap().layer;
-    assert_eq!([layer(0), layer(1), layer(2), layer(3)], [0, 1, 2, 2]);
-}
-
-/// prism-0cz.25: a layer with many nodes no longer runs past the view: the graph is fitted by an
-/// automatic zoom until the user pans, and `refit` goes back to it.
-#[test]
-fn widget_graph_view_fits_a_wide_layer() {
-    let Some(mut gpu) = ctx("widget_graph_view_fits_a_wide_layer") else {
-        return;
-    };
-    let r = root(&mut gpu);
-    let view = with_commands(&mut gpu, |c, _| {
-        spawn_graph_view(c, r, Val::Px(440.0), Val::Px(300.0))
-    });
-    let node = |i: u32| GraphNodeInfo {
-        name: format!("node_{i}"),
-        kind: "dispatch".into(),
-        stage: prism_graph::GpuStage::FrameStart,
-        rank: i,
-        batch: 0,
-        inferred: false,
-    };
-    // 14 independent nodes: all in layer 0, 14 * 150 px wide at zoom 1.
-    let g = GraphSnapshot {
-        nodes: (0..14).map(node).collect(),
-        edges: vec![],
-        diagnostics: vec![],
-    };
-    let content = graph_view::content_size(&g);
-    assert!(content.x > 2000.0, "{content:?}");
-    gpu.world_mut().get_mut::<GraphView>(view).unwrap().graph = g;
-    gpu.update_n(4);
-    let (zoom, offset) = {
-        let v = gpu.world().get::<GraphView>(view).unwrap();
-        (v.zoom, v.offset)
-    };
-    assert!(
-        (graph_view::MIN_FIT_ZOOM..0.25).contains(&zoom),
-        "zoom {zoom}"
-    );
-    assert!(
-        content.x * zoom + offset.x <= 440.5,
-        "the layer runs past the view: {} px",
-        content.x * zoom + offset.x
-    );
-    // The canvas transform maps the origin to `offset` (zoom around the origin).
-    let t = gpu
-        .world()
-        .get::<UiTransform>(gpu.world().get::<Children>(view).unwrap()[0])
-        .copied()
-        .unwrap();
-    assert_eq!(t, graph_view::canvas_transform(offset, zoom));
-
-    // The user pans: the fit is left alone (a new graph size does not move the view).
-    {
-        let mut v = gpu.world_mut().get_mut::<GraphView>(view).unwrap();
-        v.user = true;
-        v.zoom = 1.0;
-        v.offset = Vec2::new(-30.0, 5.0);
-    }
-    gpu.update_n(3);
-    assert_eq!(gpu.world().get::<GraphView>(view).unwrap().zoom, 1.0);
-    // Fit again.
-    gpu.world_mut().get_mut::<GraphView>(view).unwrap().refit();
-    gpu.update_n(3);
-    let v = gpu.world().get::<GraphView>(view).unwrap();
-    assert!(v.zoom < 0.25 && !v.user, "zoom {}", v.zoom);
-
-    // A small graph keeps its natural size (never zoomed in).
-    let small = GraphSnapshot {
-        nodes: (0..2).map(node).collect(),
-        edges: vec![(0, 1, "RAW x".into())],
-        diagnostics: vec![],
-    };
-    gpu.world_mut().get_mut::<GraphView>(view).unwrap().graph = small;
-    gpu.update_n(3);
-    assert_eq!(gpu.world().get::<GraphView>(view).unwrap().zoom, 1.0);
 }
 
 #[test]

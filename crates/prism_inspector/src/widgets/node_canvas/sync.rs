@@ -430,6 +430,7 @@ fn border_color(theme: &PrismTheme, diag: u8, hovered: bool) -> Color {
 pub(crate) fn sync_canvas(
     mut commands: Commands,
     editor: Res<GraphEditor>,
+    read_only_graph: Res<super::ReadOnlyGraph>,
     index: Option<Res<PgraphIndex>>,
     library: Option<Res<NodeLibrary>>,
     theme: Option<Res<PrismTheme>>,
@@ -445,7 +446,23 @@ pub(crate) fn sync_canvas(
     let Some(theme) = theme else { return };
     let fonts = &*theme;
     let sf = windows.single().map_or(1.0, Window::scale_factor);
+    let (shader_editor, shader_previews) = (&editor, previews);
     for (mut c, computed) in &mut canvases {
+        // A read-only canvas (the Dependencies page) shows a graph of its own: not the shader
+        // graph editor's session, its library, its index or its previews.
+        let read_only = c.read_only;
+        let editor: &GraphEditor = if read_only {
+            &read_only_graph.editor
+        } else {
+            shader_editor
+        };
+        let library: Option<&NodeLibrary> = if read_only { None } else { library.as_deref() };
+        let index: Option<&PgraphIndex> = if read_only { None } else { index.as_deref() };
+        let previews: Option<&GraphPreviews> = if read_only {
+            None
+        } else {
+            shader_previews.as_deref()
+        };
         if let Some(cn) = computed {
             // Physical px to the UI's logical px (what `Val::Px` and `UiTransform` use).
             // `inverse_scale_factor` is one over the render target's scale factor **times
@@ -518,8 +535,12 @@ pub(crate) fn sync_canvas(
                 }
             }
         }
-        let lib_gen = library.as_ref().map_or(0, |l| l.generation());
-        let idx_gen = index.as_ref().map_or(0, |i| i.generation);
+        let lib_gen = if read_only {
+            read_only_graph.generation
+        } else {
+            library.map_or(0, |l| l.generation())
+        };
+        let idx_gen = index.map_or(0, |i| i.generation);
         let prev_gen = previews.as_ref().map_or(0, |p| p.generation);
         let folds_hash = {
             let mut v: Vec<(&String, u8)> = c.folds.iter().map(|(k, f)| (k, *f as u8)).collect();
@@ -562,11 +583,14 @@ pub(crate) fn sync_canvas(
         let rebuilt = c.sync.built.as_ref() != Some(&key);
         if rebuilt {
             let default_index = PgraphIndex::default();
-            let env = edit_env(
-                &editor,
-                index.as_deref().unwrap_or(&default_index),
-                library.as_deref(),
-            );
+            let env = if read_only {
+                prism_inspector_core::graph::EditEnv {
+                    library: read_only_graph.library.clone(),
+                    ..Default::default()
+                }
+            } else {
+                edit_env(editor, index.unwrap_or(&default_index), library)
+            };
             let store = session.store(&env);
             let wires = wires_of(&session.graph);
             // The outputs that have a wire (for the fold to the connected ports).
@@ -1025,7 +1049,8 @@ pub(crate) fn report_previews(
     mut sent_view: Local<Option<(String, u64)>>,
     mut out: MessageWriter<PreviewCommand>,
 ) {
-    let Some(c) = canvases.iter().next() else {
+    // (A read-only canvas shows the dependency graph: it has no previews.)
+    let Some(c) = canvases.iter().find(|c| !c.read_only) else {
         return;
     };
     let session = editor.current();

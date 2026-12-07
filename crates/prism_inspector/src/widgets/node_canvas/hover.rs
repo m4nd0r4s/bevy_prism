@@ -272,6 +272,7 @@ pub struct TooltipProxy;
 pub(crate) fn sync_tooltip(
     mut commands: Commands,
     editor: Res<GraphEditor>,
+    read_only_graph: Res<super::ReadOnlyGraph>,
     previews: Option<Res<GraphPreviews>>,
     mut canvases: Query<(Entity, &mut NodeCanvas)>,
     mut proxies: Query<(&mut Node, &mut Tooltip), With<TooltipProxy>>,
@@ -296,7 +297,11 @@ pub(crate) fn sync_tooltip(
         let want = if busy {
             None
         } else {
-            tooltip_of(&c, &editor, previews.as_deref())
+            if c.read_only {
+                tooltip_of(&c, &read_only_graph.editor, None)
+            } else {
+                tooltip_of(&c, &editor, previews.as_deref())
+            }
         };
         match (c.sync.tip_proxy, want) {
             (Some(e), Some((tip, rect))) => {

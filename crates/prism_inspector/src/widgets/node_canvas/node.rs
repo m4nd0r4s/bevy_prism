@@ -370,6 +370,10 @@ pub fn library_category(category: &str) -> (ThemeToken, Icon) {
         "scene" | "view" => (token::CATEGORY_INPUT, Icon::Focus),
         "subgraphs" => (token::CATEGORY_SUBGRAPH, Icon::Chip),
         "post" => (token::CATEGORY_FLOW, Icon::Reroute),
+        // The kinds of the GPU dependency graph (the read-only canvas of the Dependencies page).
+        "dispatch" => (token::CATEGORY_PROCEDURAL, Icon::Compute),
+        "render" => (token::CATEGORY_COLOR, Icon::Cube),
+        "consumer" => (token::CATEGORY_LIGHTING, Icon::Materials),
         _ => (token::CATEGORY_MATH, Icon::Sliders),
     }
 }

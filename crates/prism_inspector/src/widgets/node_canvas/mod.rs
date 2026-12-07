@@ -69,6 +69,72 @@ pub use self::wire::{GridMaterial, WireLook, WireMaterial};
 use super::style::InspectorFonts;
 use crate::theme::{PrismTheme, token};
 
+/// The graph a [read-only](NodeCanvas::read_only) canvas draws: an editor session of its own that
+/// rejects every edit ([`GraphEditor::open_read_only`](prism_inspector_core::graph::GraphEditor::open_read_only)),
+/// and the library that describes its nodes. The Dependencies page fills it from the GPU graph.
+#[derive(Resource, Default)]
+pub struct ReadOnlyGraph {
+    /// The session.
+    pub editor: prism_inspector_core::graph::GraphEditor,
+    /// The nodes' signatures.
+    pub library: std::sync::Arc<prism_nodes::NodeLibrary>,
+    /// Grows every time the graph is replaced (the canvas redraws on it).
+    pub generation: u64,
+}
+
+impl ReadOnlyGraph {
+    /// Shows `dag`, with `selected` (a node id) selected.
+    pub fn show(&mut self, dag: &prism_inspector_core::dag::Dag, selected: Option<&str>) {
+        use prism_inspector_core::dag::DAG_PATH;
+        use prism_inspector_core::graph::{EditEnv, NodesPanelCommand};
+        self.library = std::sync::Arc::new(dag.library.clone());
+        self.editor.open_read_only(DAG_PATH, dag.graph.clone());
+        if let Some(n) = selected {
+            let env = EditEnv {
+                library: self.library.clone(),
+                ..Default::default()
+            };
+            self.editor.apply(
+                NodesPanelCommand::Select {
+                    nodes: vec![n.to_string()],
+                    extend: false,
+                },
+                &env,
+            );
+        }
+        self.generation += 1;
+    }
+
+    /// Selects `node` (an id) or clears the selection.
+    pub fn select(&mut self, node: Option<&str>) {
+        use prism_inspector_core::graph::{EditEnv, NodesPanelCommand};
+        let env = EditEnv {
+            library: self.library.clone(),
+            ..Default::default()
+        };
+        self.editor.apply(
+            match node {
+                Some(n) => NodesPanelCommand::Select {
+                    nodes: vec![n.to_string()],
+                    extend: false,
+                },
+                None => NodesPanelCommand::ClearSelection,
+            },
+            &env,
+        );
+    }
+}
+
+/// A press on a [read-only](NodeCanvas::read_only) canvas: the node it landed on (`None`: empty
+/// canvas), and whether it was a double click (open it). The page that owns the graph reads it.
+#[derive(Message, Clone, Debug, PartialEq, Eq)]
+pub struct ReadOnlyPicked {
+    /// The node's id in the read-only graph.
+    pub node: Option<String>,
+    /// A double click.
+    pub activate: bool,
+}
+
 /// What the pointer is doing (a gesture lasts from the first drag event to the last).
 #[derive(Clone, Debug, Default)]
 pub enum Gesture {
@@ -205,6 +271,9 @@ pub struct NodeCanvas {
     pub size: Vec2,
     /// The canvas shows the graph and takes the keys (the overlay is open).
     pub active: bool,
+    /// The canvas draws [`ReadOnlyGraph`] (the GPU dependency graph) instead of the shader graph
+    /// editor's session, and does not edit: it pans, zooms, selects, frames and answers hover.
+    pub read_only: bool,
     /// What the pointer is doing.
     pub gesture: Gesture,
     /// The pointer over the viewport, in view coordinates, as last seen.
@@ -599,6 +668,7 @@ pub fn spawn_node_canvas(
         max_zoom: 2.0,
         size: Vec2::new(800.0, 600.0),
         active: false,
+        read_only: false,
         gesture: Gesture::Idle,
         pointer: Vec2::ZERO,
         canvas,
@@ -652,8 +722,10 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<prism_inspector_core::graph::GraphEditor>()
         .init_resource::<prism_inspector_core::graph::GraphPreviews>()
         .init_resource::<views::CanvasViews>()
+        .init_resource::<ReadOnlyGraph>()
         .add_message::<prism_inspector_core::graph::NodesPanelCommand>()
         .add_message::<prism_inspector_core::graph::PreviewCommand>()
+        .add_message::<ReadOnlyPicked>()
         .add_message::<prism_inspector_core::InspectorCommand>()
         .add_systems(
             PostUpdate,
@@ -676,6 +748,7 @@ pub(crate) fn build(app: &mut App) {
             (
                 sync_key_map,
                 gesture::canvas_keys,
+                read_only_keys,
                 gesture::canvas_requests,
                 gesture::pinch,
                 palette::palette_keys,
@@ -717,4 +790,68 @@ pub fn type_color(theme: &PrismTheme, ty: Option<Ty>) -> Color {
         Some(Ty::Mat(_)) => token::PORT_MAT,
         Some(Ty::Texture(_)) => token::PORT_TEXTURE,
     })
+}
+
+/// The keys of a read-only canvas: `F` and `Home` frame the whole graph, `+`, `-` and `0` zoom
+/// around the center, the arrows pan (`Shift`: 256 px). Not while a text field has the focus.
+pub(crate) fn read_only_keys(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    editable: Query<(), With<bevy::text::EditableText>>,
+    theme: Option<Res<PrismTheme>>,
+    mut canvases: Query<&mut NodeCanvas>,
+) {
+    let Some(keys) = keys else { return };
+    if focus
+        .as_ref()
+        .and_then(|f| f.get())
+        .is_some_and(|e| editable.contains(e))
+    {
+        return;
+    }
+    let reduce = theme.as_ref().is_some_and(|t| t.reduce_motion);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    for mut c in &mut canvases {
+        if !c.read_only || !c.active {
+            continue;
+        }
+        if keys.just_pressed(KeyCode::KeyF) || keys.just_pressed(KeyCode::Home) {
+            c.request_frame_all();
+        }
+        let center = c.size * 0.5;
+        let zoom_by = |c: &mut NodeCanvas, factor: f32| {
+            let base = c.motion.zoom_to.map_or(c.zoom, |(t, _)| t);
+            let target = (base * factor).clamp(geom::MIN_ZOOM, c.max_zoom);
+            if reduce {
+                let (z, o) =
+                    geom::zoom_about(c.zoom, c.offset, target / c.zoom, center, c.max_zoom);
+                c.zoom = z;
+                c.offset = o;
+            } else {
+                c.motion.zoom_to = Some((target, center));
+            }
+        };
+        if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+            zoom_by(&mut c, 1.25);
+        }
+        if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+            zoom_by(&mut c, 0.8);
+        }
+        if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Numpad0) {
+            let z = c.zoom;
+            zoom_by(&mut c, 1.0 / z);
+        }
+        let step = if shift { 256.0 } else { 64.0 };
+        for (key, dir) in [
+            (KeyCode::ArrowLeft, Vec2::X),
+            (KeyCode::ArrowRight, -Vec2::X),
+            (KeyCode::ArrowUp, Vec2::Y),
+            (KeyCode::ArrowDown, -Vec2::Y),
+        ] {
+            if keys.just_pressed(key) {
+                c.motion.stop();
+                c.offset += dir * step;
+            }
+        }
+    }
 }

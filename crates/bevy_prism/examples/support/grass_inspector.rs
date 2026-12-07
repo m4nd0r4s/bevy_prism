@@ -423,25 +423,42 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             world
                 .resource_mut::<InspectorScript>()
                 .ok(cull && mat, format!("Graph: {} nodes ({})", names.len(), names.join(", ")));
-            // prism-0cz.25: the graph is fitted to the view (the content never runs past it).
-            let content = bevy_prism::inspector::widgets::graph_view::content_size(&g);
-            let mut q =
-                world.query::<(&bevy_prism::inspector::widgets::GraphView, &ComputedNode)>();
-            let fit = q.iter(world).next().map(|(v, n)| {
-                let width = n.size().x * n.inverse_scale_factor();
-                (
-                    v.zoom,
-                    v.offset.x,
-                    width,
-                    content.x * v.zoom + v.offset.x <= width + 0.5 && !v.user,
-                )
-            });
+            // U9: the graph is drawn by the node canvas in read-only mode: a box per node, a wire
+            // per edge, and the whole graph is in the view (the page fits it when it opens).
+            let canvas = {
+                let mut q = world.query::<&bevy_prism::inspector::widgets::NodeCanvas>();
+                q.iter(world).find(|c| c.read_only).map(|c| {
+                    let r = bevy_prism::inspector::widgets::node_canvas::geom::bounds_of(
+                        c.boxes.iter(),
+                        false,
+                    );
+                    let view = bevy_prism::inspector::widgets::node_canvas::geom::visible(
+                        c.size, c.zoom, c.offset,
+                    );
+                    (
+                        c.boxes.len(),
+                        c.wire_list.len(),
+                        c.size,
+                        r.is_some_and(|r| {
+                            r.min.x >= view.min.x - 0.5
+                                && r.max.x <= view.max.x + 0.5
+                                && r.min.y >= view.min.y - 0.5
+                                && r.max.y <= view.max.y + 0.5
+                        }),
+                    )
+                })
+            };
             let text = format!(
-                "Graph view fitted: {fit:?} (zoom, offset, width, fits) for content {content:?}"
+                "Dependencies canvas: {canvas:?} (boxes, wires, size, fits) for {} nodes and {} edges",
+                g.nodes.len(),
+                g.edges.len()
             );
-            world
-                .resource_mut::<InspectorScript>()
-                .ok(fit.is_some_and(|f| f.3 && f.2 > 100.0), text);
+            world.resource_mut::<InspectorScript>().ok(
+                canvas.is_some_and(|(b, w, size, fits)| {
+                    b == g.nodes.len() && w == g.edges.len() && size.x > 100.0 && fits
+                }),
+                text,
+            );
             world.write_message(InspectorUiCommand::Show(Panel::Errors));
         }
         205 => {

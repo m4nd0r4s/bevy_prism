@@ -395,8 +395,6 @@ pub(crate) fn select_row(world: &mut World, p: Panel, row: u64) {
     }
 }
 
-pub(crate) fn select_none(_: &mut World, _: u64) {}
-
 pub(crate) fn select_material(world: &mut World, row: u64) {
     let model = world.resource::<prism_inspector_core::InspectorModel>();
     if let Some(m) = model.materials.get(row as usize) {
@@ -454,6 +452,7 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<InspectorUi>()
         .init_resource::<materials::MaterialsPanel>()
         .init_resource::<errors::ProblemsPanel>()
+        .init_resource::<graph::DependenciesUi>()
         .add_observer(on_item_picked)
         .add_observer(materials::on_number)
         .add_observer(materials::on_vector)

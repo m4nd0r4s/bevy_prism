@@ -156,6 +156,8 @@ pub struct JobEntry {
     pub name: String,
     /// Kernel type (`CullGrass`, `ComputeJob(erosion)`).
     pub kind: String,
+    /// The dispatch size (`64 × 1 × 1 threads`, `4096 elements`), `—` without one.
+    pub dispatch: String,
     /// State.
     pub status: JobStatus,
     /// Stage (explicit or inferred) in this frame's graph.

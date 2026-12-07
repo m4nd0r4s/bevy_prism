@@ -868,10 +868,10 @@ fn builtin(r: &mut PageRegistry) {
             .sub_title("Dependencies")
             .icon(Icon::Dependencies)
             .list(list(
-                &["node", "kind", "stage", "#"],
+                &["node", "kind", "stage", "ms"],
                 &[170.0, 70.0, 110.0],
                 4,
-                panels::select_none,
+                panels::graph::select_row,
             ))
             .empty(
                 Icon::Dependencies,

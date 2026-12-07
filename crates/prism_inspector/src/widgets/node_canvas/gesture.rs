@@ -102,6 +102,7 @@ pub(super) fn on_press(
     mut focus: Option<ResMut<InputFocus>>,
     mut palettes: Query<&mut Palette>,
     mut out: MessageWriter<NodesPanelCommand>,
+    mut picked_out: MessageWriter<super::ReadOnlyPicked>,
 ) {
     if ev.original_event_target() != ev.entity {
         return;
@@ -111,6 +112,31 @@ pub(super) fn on_press(
     };
     if let Some(f) = focus.as_mut() {
         f.clear();
+    }
+    if c.read_only {
+        // A read-only canvas does not edit: a press picks a node (or nothing) and the page
+        // that owns the graph decides what that means. The press goes on as a pan.
+        let view = view_pos(&c, &ev.hit);
+        c.pointer = view;
+        c.dragged = false;
+        c.motion.stop();
+        c.press = Some(Press {
+            view,
+            pick: Picked::Empty,
+            extend: false,
+            was_selected: false,
+        });
+        if ev.button == PointerButton::Primary {
+            let pick = picked(&c, &hit_at(&c, view));
+            picked_out.write(super::ReadOnlyPicked {
+                node: match pick {
+                    Picked::Node(id) => Some(id),
+                    _ => None,
+                },
+                activate: false,
+            });
+        }
+        return;
     }
     for mut p in &mut palettes {
         p.open = false;
@@ -212,6 +238,7 @@ pub(super) fn on_click(
     scale: Option<Res<UiScale>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mut commands: Commands,
+    mut picked_out: MessageWriter<super::ReadOnlyPicked>,
 ) {
     if ev.original_event_target() != ev.entity {
         return;
@@ -220,6 +247,19 @@ pub(super) fn on_click(
         return;
     };
     if c.dragged {
+        return;
+    }
+    if c.read_only {
+        // A double click on a node opens it (the page decides what that is).
+        if ev.button == PointerButton::Primary && ev.count >= 2 {
+            let view = view_pos(&c, &ev.hit);
+            if let Picked::Node(id) = picked(&c, &hit_at(&c, view)) {
+                picked_out.write(super::ReadOnlyPicked {
+                    node: Some(id),
+                    activate: true,
+                });
+            }
+        }
         return;
     }
     let view = view_pos(&c, &ev.hit);
@@ -511,7 +551,10 @@ pub(super) fn on_drag_start(
         c.gesture = Gesture::Minimap { grab };
         return;
     }
-    if ev.button == PointerButton::Middle || (ev.button == PointerButton::Primary && space) {
+    let pan_with_primary = space || c.read_only;
+    if ev.button == PointerButton::Middle
+        || (ev.button == PointerButton::Primary && pan_with_primary)
+    {
         c.gesture = Gesture::Pan;
         c.motion.stop();
         let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
@@ -1117,7 +1160,7 @@ pub(crate) fn canvas_keys(
     let palette_open = palettes.iter().any(|p| p.open);
     let reduce = theme.as_ref().is_some_and(|t| t.reduce_motion);
     for mut c in &mut canvases {
-        if !c.active || typing || palette_open {
+        if !c.active || typing || palette_open || c.read_only {
             continue;
         }
         if keys.just_pressed(KeyCode::Space) {
@@ -1465,6 +1508,9 @@ pub(crate) fn canvas_requests(
     mut out: MessageWriter<NodesPanelCommand>,
 ) {
     for mut c in &mut canvases {
+        if c.read_only {
+            continue;
+        }
         let Some(session) = editor.current() else {
             c.tidy_request = None;
             c.straighten_request = false;

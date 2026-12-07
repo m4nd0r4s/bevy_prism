@@ -12,7 +12,6 @@
 //! | [`curve_editor`] | edits a `ParticleCurve<f32>`: sparkline, plot with grid, draggable keys, presets |
 //! | [`gradient_editor`] | edits a `ParticleGradient`: strip over a checkerboard, stops, the color picker |
 //! | [`texture_view`] | texture (2D, non-filterable, array, 3D) with channels, mip and exposure (`UiMaterial`) |
-//! | [`graph_view`] | read-only DAG with pan/zoom |
 //! | [`node_canvas`] | the shader graph editor's canvas: nodes, typed ports, wires, selection, palette |
 //! | [`flow_wire`] | the wire shader with flowing dashes (U0 spike (e); adopted by the canvas in U6, prism-az1.24) |
 //! | [`kit`] | the primitives of the Details control set and the shell (U2): number, vector, color, enum and toggle fields, rows, categories, the Details panel, tooltip, context menu, toast, split view |
@@ -23,7 +22,6 @@ pub mod curve_editor;
 pub mod editing;
 pub mod flow_wire;
 pub mod gradient_editor;
-pub mod graph_view;
 pub mod kit;
 pub mod node_canvas;
 pub mod plot;
@@ -47,7 +45,6 @@ pub use gradient_editor::{
     GradientChange, GradientEditor, GradientEditorIds, GradientPreset, GradientStripMaterial,
     spawn_gradient_editor,
 };
-pub use graph_view::{GraphBox, GraphLine, GraphView, spawn_graph_view};
 pub use node_canvas::{
     GridMaterial, NodeCanvas, NodeCanvasIds, Palette, WireMaterial, spawn_node_canvas,
 };
@@ -120,7 +117,6 @@ impl Plugin for InspectorWidgetsPlugin {
                     texture_view::sync_view_materials::<TextureViewLoadMaterial>,
                     texture_view::sync_view_materials::<TextureViewArrayMaterial>,
                     texture_view::sync_view_materials::<TextureViewVolumeMaterial>,
-                    graph_view::sync_graph_views,
                     color_picker::refresh,
                 )
                     .before(bevy::ui::UiSystems::Prepare),
