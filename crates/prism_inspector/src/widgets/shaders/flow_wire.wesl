@@ -1,6 +1,12 @@
-// SPIKE (e) of U0: a node-canvas wire as a Bezier with dashes that travel along it. The dashes read
-// `globals.time` (the `GlobalsUniform` that `bevy_ui_render` binds for every UI material), so the
-// flow costs no CPU: the material's uniform never changes while it animates.
+// prism_inspector: one wire of the node canvas (`widgets::node_canvas`): a cubic Bezier drawn in the
+// fragment shader of the `UiMaterial` node that covers the wire's bounding box (the `curve_plot`
+// technique). The wire never takes the pointer (`Pickable::IGNORE`): the canvas hit-tests it on the
+// CPU with the same curve (`geom::wire_distance`).
+//
+// Three looks, chosen by `flow.w` (§4.3): 0 solid, 1 **flow** (dashes that travel along the wire
+// with `globals.time`: the `GlobalsUniform` that `bevy_ui_render` binds for every UI material, so
+// the animation costs no CPU: the uniform never changes while it plays), 2 **dashed** and still
+// (a muted node's pass-through, and the animated wires above the cap).
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 import bevy_render::globals::Globals;
 
@@ -11,7 +17,7 @@ struct FlowWire {
     params: vec4<f32>,
     color: vec4<f32>,
     // x = speed (px per second along the wire), y = dash period (px), z = dash length as a fraction
-    // of the period, w = 1 to animate
+    // of the period, w = look (0 solid, 1 flow, 2 dashed)
     flow: vec4<f32>,
 }
 
@@ -31,6 +37,7 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let k = wire.params.w;
     let p1 = p0 + vec2<f32>(k, 0.0);
     let p2 = p3 - vec2<f32>(k, 0.0);
+    let look = wire.flow.w;
     // The nearest point on a 32-segment polyline, and how far along the wire it is.
     var d = 1.0e9;
     var along = 0.0;
@@ -50,11 +57,19 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         prev = q;
     }
     let coverage = clamp(wire.params.x * 0.5 + 0.5 - d, 0.0, 1.0);
-    var a = 1.0;
-    if wire.flow.w > 0.5 {
-        let f = fract((along - globals.time * wire.flow.x) / wire.flow.y);
-        let dash = smoothstep(0.0, 0.1, f) * (1.0 - smoothstep(wire.flow.z, wire.flow.z + 0.1, f));
-        a = mix(0.16, 1.0, dash);
+    if look < 0.5 {
+        return vec4<f32>(wire.color.rgb, wire.color.a * coverage);
     }
-    return vec4<f32>(wire.color.rgb, wire.color.a * coverage * a);
+    if look < 1.5 {
+        // The wire itself dim, the dashes bright and travelling.
+        let f = fract((along - globals.time * wire.flow.x) / wire.flow.y);
+        let dash = smoothstep(0.0, 0.12, f) * (1.0 - smoothstep(wire.flow.z, wire.flow.z + 0.12, f));
+        let rgb = mix(wire.color.rgb, vec3<f32>(1.0, 1.0, 1.0), dash);
+        let a = mix(0.38, 1.0, dash);
+        return vec4<f32>(rgb, wire.color.a * coverage * a);
+    }
+    // Dashed and still: 6 on, 5 off.
+    let f = fract(along / wire.flow.y);
+    let dash = smoothstep(0.0, 0.05, f) * (1.0 - smoothstep(wire.flow.z, wire.flow.z + 0.05, f));
+    return vec4<f32>(wire.color.rgb, wire.color.a * coverage * dash);
 }

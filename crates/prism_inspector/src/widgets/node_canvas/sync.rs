@@ -1,65 +1,80 @@
-//! Draws the model: the systems that keep the node boxes, the wires, the grid, the marquee and the
-//! ghost wire in step with the [`GraphEditor`] and the view. All of it is derived data: a box is
-//! rebuilt when its signature changes, a wire when its ends or color change, and a wire that is
-//! off screen does not exist.
+//! Draws the model: the systems that keep the node boxes, the wires, the grid, the marquee, the
+//! ghost wire, the guides and the cut stroke in step with the [`GraphEditor`] and the view. All of
+//! it is derived data: a box is rebuilt when its signature changes, a wire when its ends or its
+//! look change, and what the view does not reach does not exist (a node, a wire).
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use bevy::color::Luminance;
-use bevy::feathers::theme::ThemeToken;
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiTransform};
 use bevy::window::PrimaryWindow;
 use prism_asset::NodeLibrary;
 use prism_inspector_core::graph::{
-    Control, ControlKind, ControlTarget, GraphEditor, GraphPreviews, NodeLook, NodeSlot,
-    PgraphIndex, PreviewCommand, Session, Source, Target, ThumbShape, ThumbSize, edit_env,
-    node_controls, wires_of,
+    GraphEditor, GraphPreviews, NodeLook, NodeSlot, PgraphIndex, PreviewCommand, Session, Source,
+    Target, ThumbShape, ThumbSize, edit_env, wires_of,
 };
-use prism_nodes::edit::{Accepts, InPort, short_ty};
-use prism_nodes::{Lit, Node as GNode, Op, Ty, Wire};
+use prism_nodes::edit::{Accepts, short_ty};
 
-use super::controls::{shape, spawn_control};
-use super::geom::{self, NODE_W, NodeBox, PortView};
-use super::wire::{GridMaterial, GridUniform, WireMaterial, WireUniform};
-use super::{
-    Gesture, GroupFrame, NodeBody, NodeCanvas, NodeView, PortDot, PortRow, WireInfo, WireView,
-    type_color,
-};
+use super::geom::{self, Fold, NodeBox};
+use super::node::{self, NodeInfo, PortShape};
+use super::views::CanvasViews;
+use super::wire::{GridMaterial, GridUniform, WireLook, WireMaterial, WireUniform, wire_uniform};
+use super::{Gesture, GroupFrame, Hover, NodeCanvas, PortDot, WireInfo, WireView, type_color};
 use crate::theme::{PrismTheme, TextRole, token};
-use crate::widgets::style::InspectorFonts;
+
+/// How many animated wires flow at once (§4.3); the rest draw dashed and still.
+pub const MAX_FLOWING: usize = 120;
 
 /// What the canvas remembers of what it spawned.
 #[derive(Default)]
 pub(crate) struct SyncState {
-    /// `(path, revision, library generation, index generation)` the layout was built for.
+    /// `(path, revision, library generation, index generation, previews generation)` the layout
+    /// was built for.
     built: Option<(String, u64, u64, u64, u64)>,
+    /// What each node shows, by id (the nodes the view reaches are spawned from it).
+    infos: HashMap<String, NodeInfo>,
+    /// Grows when the infos are rebuilt (the minimap's buffer follows it).
+    pub(crate) infos_gen: u64,
+    /// The invisible node over what the pointer is on, with its tooltip (`hover.rs`).
+    pub(crate) tip_proxy: Option<Entity>,
     nodes: HashMap<String, NodeEntry>,
+    nodes_key: Option<u64>,
     wires: HashMap<Target, WireEntry>,
     wires_key: Option<WiresKey>,
-    view_applied: Option<(f32, Vec2, Vec2)>,
+    pub(crate) view_applied: Option<(f32, Vec2, Vec2)>,
     grid: Option<Handle<GridMaterial>>,
-    collapsed: bool,
     ghost: Option<Entity>,
     ghost_hash: u64,
     highlighted: bool,
+    /// The hover last drawn (the ports it scaled).
+    hover_drawn: Hover,
     /// The entities of the group frames and sticky notes, and what they were drawn for.
     frames: Vec<Entity>,
     frames_key: Option<(String, u64, bool, u64)>,
+    /// The pooled lines of the smart guides (at most six, spawned on the first use).
+    guide_pool: Vec<Entity>,
+    guides_drawn: Vec<geom::Guide>,
+    /// The segments of the cut stroke (spawned during the gesture).
+    cut_pool: Vec<Entity>,
+    cut_drawn: (usize, Vec2),
+    /// The minimap's state.
+    pub(crate) minimap: super::minimap::MinimapSync,
     /// Frame the whole graph on the next sync that knows the viewport's size.
     pub(crate) frame_all: bool,
     /// Frame these nodes on the next sync that has their boxes.
     pub(crate) frame_nodes: Option<Vec<String>>,
+    /// How many animated wires were visible at the last wire pass (for tests and the bench).
+    pub(crate) flowing: usize,
 }
 
 struct NodeEntry {
     entity: Entity,
-    body: Entity,
     sig: u64,
     pos: Vec2,
-    height: f32,
+    /// The border drawn (the hover raises it in place).
+    hovered: bool,
 }
 
 struct WireEntry {
@@ -67,399 +82,12 @@ struct WireEntry {
     hash: u64,
 }
 
-type WiresKey = (u64, bool, Option<Target>, [i32; 4], u64);
-
-/// What a node box shows (its signature is the hash of this).
-#[derive(Debug, Clone)]
-struct NodeInfo {
-    id: String,
-    title: String,
-    /// The category's color token (the header tints it over `surface.high`).
-    header: ThemeToken,
-    selected: bool,
-    /// 0 clean, 1 warning, 2 error.
-    diag: u8,
-    inputs: Vec<InRow>,
-    outputs: Vec<(String, Option<Ty>)>,
-    value: Option<(String, Option<[f32; 4]>)>,
-    /// Controls drawn inside the box (their values are not part of what the box shows).
-    controls: Vec<BoxControl>,
-    /// Ports that have a problem.
-    bad_ports: Vec<String>,
-    /// The preview's eye in the title bar (`None`: the node has no value), open or closed.
-    eye: Option<bool>,
-    /// What the slot under the ports shows.
-    preview: PreviewInfo,
-}
-
-/// What a node box shows under its ports for its preview (part of the box's signature).
-#[derive(Debug, Clone, PartialEq)]
-enum PreviewInfo {
-    /// No slot.
-    Off,
-    /// Wanted, not drawn yet.
-    Pending { large: bool, sphere: bool },
-    /// The tile: its rectangle in the atlas image (pixels).
-    Tile {
-        rect: [i32; 4],
-        large: bool,
-        sphere: bool,
-    },
-    /// No thumbnail, and why.
-    Why(String),
-}
-
-impl PreviewInfo {
-    fn of(look: &NodeLook) -> Self {
-        let (large, sphere) = (
-            look.size == ThumbSize::Large,
-            look.shape == ThumbShape::Sphere,
-        );
-        match &look.slot {
-            NodeSlot::Off => PreviewInfo::Off,
-            NodeSlot::Pending => PreviewInfo::Pending { large, sphere },
-            NodeSlot::Tile { rect } => PreviewInfo::Tile {
-                rect: [
-                    rect.min.x as i32,
-                    rect.min.y as i32,
-                    rect.max.x as i32,
-                    rect.max.y as i32,
-                ],
-                large,
-                sphere,
-            },
-            NodeSlot::Unavailable(why) => PreviewInfo::Why(why.clone()),
-        }
-    }
-
-    /// The side of the picture (canvas units), when there is one.
-    fn side(&self) -> Option<f32> {
-        match self {
-            PreviewInfo::Pending { large, .. } | PreviewInfo::Tile { large, .. } => {
-                Some(if *large {
-                    ThumbSize::Large.logical_px()
-                } else {
-                    ThumbSize::Small.logical_px()
-                })
-            }
-            _ => None,
-        }
-    }
-
-    /// The slot's size, `None` when there is none.
-    fn slot_size(&self) -> Option<Vec2> {
-        match self {
-            PreviewInfo::Off => None,
-            PreviewInfo::Why(_) => Some(Vec2::new(NODE_W - 16.0, 40.0)),
-            _ => self.side().map(Vec2::splat),
-        }
-    }
-}
-
-/// Where a control sits in the box.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Slot {
-    /// On the input row `i`, at the right.
-    Row(usize),
-    /// On the first row, at the left (the value of a `Const`).
-    Value,
-    /// On the row `k` under the ports.
-    Extra(usize),
-}
-
-/// A control in a node box.
-#[derive(Clone)]
-struct BoxControl {
-    control: Control,
-    slot: Slot,
-}
-
-impl std::fmt::Debug for BoxControl {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The shape, not the value: a number being dragged is not a new box.
-        write!(
-            f,
-            "{:?}{:?}{}",
-            self.control.target,
-            self.slot,
-            shape(&self.control)
-        )
-    }
-}
-
-#[derive(Debug, Clone)]
-struct InRow {
-    name: String,
-    ty: Option<Ty>,
-    text: String,
-    dim: bool,
-    /// A control sits on this row (the text is only the port's name).
-    has_control: bool,
-}
-
-fn lit_text(l: &Lit) -> String {
-    let f = |x: f32| {
-        let s = format!("{x:.3}");
-        let s = s.trim_end_matches('0').trim_end_matches('.');
-        if s.is_empty() || s == "-" {
-            "0".to_string()
-        } else {
-            s.to_string()
-        }
-    };
-    match l {
-        Lit::F32(x) => f(*x),
-        Lit::Vec(v) => format!(
-            "({})",
-            v.iter().map(|x| f(*x)).collect::<Vec<_>>().join(", ")
-        ),
-        Lit::Rgba(c) => {
-            let s = Srgba::from(LinearRgba::new(c[0], c[1], c[2], c[3]));
-            s.to_hex()
-        }
-        Lit::Mat4(_) => "mat4".into(),
-        other => other.ron(),
-    }
-}
-
-fn node_title(n: &GNode, lib: &prism_nodes::NodeLibrary) -> String {
-    if let Some(l) = &n.label {
-        return l.clone();
-    }
-    let arg = |name: &str, a: &str| format!("{name}: {a}");
-    match &n.op {
-        Op::Call(p) => lib.get(p).map_or_else(
-            || p.rsplit("::").next().unwrap_or(p).to_string(),
-            |s| s.meta.title.clone(),
-        ),
-        Op::Subgraph(p) => p
-            .rsplit('/')
-            .next()
-            .and_then(|f| f.strip_suffix(".pgraph"))
-            .map_or_else(|| p.clone(), prism_nodes::title_case),
-        Op::Input(f) => arg("Input", f),
-        Op::Property(p) => arg("Property", p),
-        Op::Swizzle(m) => arg("Swizzle", m),
-        Op::StaticSwitch(c) => arg("Switch", c),
-        Op::StaticSwitchEnum(c) => arg("Switch", c),
-        Op::SurfaceValue(f) => arg("Surface", f),
-        Op::LightInput(f) => arg("Light", f),
-        Op::AmbientInput(f) => arg("Ambient", f),
-        Op::SubInput(f) => arg("Input", f),
-        Op::SubOutput(f) => arg("Output", f),
-        Op::Cast(t) => arg("Cast", &short_ty(*t)),
-        Op::Compare(c) => arg("Compare", c.symbol()),
-        Op::Const(_) => "Const".into(),
-        Op::Expression(..) => "Expression".into(),
-        other => prism_nodes::title_case(&camel_to_snake(other.name())),
-    }
-}
-
-fn camel_to_snake(s: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if c.is_ascii_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
-}
-
-/// The category of a node (§4.2): the token whose hue tints its header.
-fn header_color(op: &Op) -> ThemeToken {
-    match op {
-        o if o.is_output() => token::CATEGORY_OUTPUT,
-        Op::Property(_) | Op::Const(_) => token::CATEGORY_CONSTANT,
-        Op::Input(_)
-        | Op::SubInput(_)
-        | Op::Time
-        | Op::SinTime
-        | Op::Pi
-        | Op::Tau
-        | Op::E
-        | Op::Golden
-        | Op::ViewDirection
-        | Op::ScreenPosition
-        | Op::SurfaceValue(_)
-        | Op::LightInput(_)
-        | Op::AmbientInput(_) => token::CATEGORY_INPUT,
-        Op::Call(_) | Op::Subgraph(_) => token::CATEGORY_SUBGRAPH,
-        Op::StaticSwitch(_) | Op::StaticSwitchEnum(_) | Op::Varying | Op::Reroute => {
-            token::CATEGORY_FLOW
-        }
-        o if o.sample().is_some() => token::CATEGORY_TEXTURE,
-        _ => token::CATEGORY_MATH,
-    }
-}
+type WiresKey = (u64, bool, Option<Target>, [i32; 4], u64, u64);
 
 fn hash_of<T: Hash>(t: &T) -> u64 {
     let mut h = DefaultHasher::new();
     t.hash(&mut h);
     h.finish()
-}
-
-/// The layout and the visuals' data of one node.
-fn describe(
-    s: &Session,
-    node: &GNode,
-    ins: &[InPort],
-    outs: &[prism_nodes::edit::OutPort],
-    lib: &prism_nodes::NodeLibrary,
-    selected: bool,
-    look: &NodeLook,
-) -> (NodeBox, NodeInfo) {
-    let inputs: Vec<&InPort> = ins.iter().filter(|p| !p.hidden).collect();
-    let rows = inputs.len().max(outs.len());
-    // The controls the box has room for: a number or a color on the row of its input, the value
-    // of a `Const` on the first row (a vector under the ports), the mask, the condition and the
-    // property on a row of their own.
-    let mut controls: Vec<BoxControl> = Vec::new();
-    let mut extra = 0;
-    for c in node_controls(s, &node.id, ins) {
-        let slot = match (&c.target, &c.kind) {
-            (
-                ControlTarget::Input { port, .. },
-                ControlKind::Number { .. } | ControlKind::Color { .. },
-            ) => inputs.iter().position(|p| &p.name == port).map(Slot::Row),
-            (
-                ControlTarget::Const { .. },
-                ControlKind::Number { .. } | ControlKind::Color { .. } | ControlKind::Bool { .. },
-            ) => Some(Slot::Value),
-            (
-                ControlTarget::Const { .. }
-                | ControlTarget::Mask { .. }
-                | ControlTarget::Condition { .. }
-                | ControlTarget::Property { .. },
-                ControlKind::Vec { .. } | ControlKind::Text { .. } | ControlKind::Choice { .. },
-            ) => {
-                extra += 1;
-                Some(Slot::Extra(extra - 1))
-            }
-            _ => None,
-        };
-        if let Some(slot) = slot {
-            controls.push(BoxControl { control: c, slot });
-        }
-    }
-    let preview = PreviewInfo::of(look);
-    let base_rows = rows + extra;
-    let slot = preview.slot_size();
-    let slot_top = geom::HEADER_H + base_rows.max(1) as f32 * geom::ROW_H;
-    let mut b = NodeBox {
-        id: node.id.clone(),
-        pos: Vec2::new(node.at.0, node.at.1),
-        size: Vec2::new(
-            NODE_W,
-            geom::node_height(base_rows, false) + slot.map_or(0.0, |s| s.y + 4.0),
-        ),
-        eye: look
-            .eye
-            .map(|_| Vec2::new(NODE_W - geom::EYE_FROM_RIGHT, geom::HEADER_H * 0.5)),
-        thumb: slot.map(|s| {
-            Rect::from_corners(
-                Vec2::new(8.0, slot_top + 2.0),
-                Vec2::new(8.0 + s.x, slot_top + 2.0 + s.y),
-            )
-        }),
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-    };
-    let mut info_in = Vec::new();
-    for (i, p) in inputs.iter().enumerate() {
-        let port = node.inputs.get(&p.name);
-        let has_control = controls.iter().any(|c| c.slot == Slot::Row(i));
-        let (text, dim, ty) = match port.map(|x| &x.wire) {
-            Some(Wire::From(..)) => (p.name.clone(), false, None),
-            _ if has_control => (p.name.clone(), false, None),
-            Some(Wire::Const(l)) => (format!("{} = {}", p.name, lit_text(l)), false, Some(l.ty())),
-            None => match &p.default {
-                Some(d) => (format!("{} = {}", p.name, lit_text(d)), true, None),
-                None => (p.name.clone(), true, None),
-            },
-        };
-        let ty = match port.map(|x| &x.wire) {
-            Some(Wire::Const(l)) => Some(l.ty()),
-            _ => ty,
-        };
-        let want = match p.accepts {
-            Accepts::Fixed(t) => Some(t),
-            _ => ty,
-        };
-        b.inputs.push(PortView {
-            name: p.name.clone(),
-            ty: want,
-            accepts: p.accepts,
-            at: Vec2::new(0.0, geom::row_y(i)),
-        });
-        info_in.push(InRow {
-            name: p.name.clone(),
-            ty: want,
-            text,
-            dim,
-            has_control,
-        });
-    }
-    let mut info_out = Vec::new();
-    for (i, o) in outs.iter().enumerate() {
-        b.outputs.push(PortView {
-            name: o.name.clone(),
-            ty: o.ty,
-            accepts: Accepts::Any,
-            at: Vec2::new(NODE_W, geom::row_y(i)),
-        });
-        info_out.push((o.name.clone(), o.ty));
-    }
-    let here = || {
-        s.diagnostics
-            .iter()
-            .filter(|d| d.node.as_deref() == Some(node.id.as_str()))
-    };
-    let diag = here()
-        .map(|d| if d.is_error() { 2 } else { 1 })
-        .max()
-        .unwrap_or(0);
-    let mut bad_ports: Vec<String> = here().filter_map(|d| d.port.clone()).collect();
-    bad_ports.sort();
-    bad_ports.dedup();
-    let value = match &node.op {
-        // A constant that has a control inside the box shows no text of its own.
-        Op::Const(_)
-            if controls
-                .iter()
-                .any(|c| matches!(c.control.target, ControlTarget::Const { .. })) =>
-        {
-            None
-        }
-        Op::Const(l) => Some((
-            lit_text(l),
-            matches!(l, Lit::Rgba(_)).then(|| match l {
-                Lit::Rgba(c) => *c,
-                _ => [0.0; 4],
-            }),
-        )),
-        _ => None,
-    };
-    let info = NodeInfo {
-        id: node.id.clone(),
-        title: node_title(node, lib),
-        header: header_color(&node.op),
-        selected,
-        diag,
-        inputs: info_in,
-        outputs: info_out,
-        value,
-        controls,
-        bad_ports,
-        eye: look.eye,
-        preview,
-    };
-    (b, info)
-}
-
-/// The canvas's text: the density does not scale it (the canvas has its own zoom).
-fn font(theme: &PrismTheme, role: TextRole) -> TextFont {
-    theme.text_fixed(role)
 }
 
 /// A color as the linear `Vec4` the canvas shaders take.
@@ -468,57 +96,10 @@ fn linear_vec4(c: Color) -> Vec4 {
     Vec4::new(l.red, l.green, l.blue, l.alpha)
 }
 
-/// A node header's fill: the category color at about 38% over `surface.high` (§4.2).
-fn header_fill(theme: &PrismTheme, category: &ThemeToken) -> Color {
-    use bevy::color::Mix;
-    theme
-        .color(&token::SURFACE_HIGH)
-        .mix(&theme.color(category), 0.38)
+/// The canvas's text: the density does not scale it (the canvas has its own zoom).
+fn font(theme: &PrismTheme, role: TextRole) -> TextFont {
+    theme.text_fixed(role)
 }
-
-/// Width of a number or color control on an input row.
-const CONTROL_W: f32 = 78.0;
-
-/// Marks the badge of a node that has a problem.
-#[derive(Component)]
-pub struct NodeBadge;
-
-/// Spawns the controls of a node inside its body (under the title bar).
-fn place_controls(commands: &mut Commands, body: Entity, info: &NodeInfo) {
-    let rows = info.inputs.len().max(info.outputs.len());
-    for bc in &info.controls {
-        // Position in the box (canvas units), then relative to the body.
-        let (x, y, w) = match bc.slot {
-            Slot::Row(i) => (
-                NODE_W - 8.0 - CONTROL_W,
-                geom::row_y(i) - geom::ROW_H * 0.5,
-                CONTROL_W,
-            ),
-            Slot::Value => (8.0, geom::row_y(0) - geom::ROW_H * 0.5, 100.0),
-            Slot::Extra(k) => (
-                8.0,
-                geom::HEADER_H + (rows.max(1) + k) as f32 * geom::ROW_H,
-                NODE_W - 16.0,
-            ),
-        };
-        let holder = commands
-            .spawn((
-                Node {
-                    width: Val::Px(w),
-                    height: Val::Px(geom::ROW_H),
-                    align_items: AlignItems::Center,
-                    ..abs(x - BORDER, y - geom::HEADER_H)
-                },
-                ChildOf(body),
-            ))
-            .id();
-        spawn_control(commands, holder, &bc.control);
-    }
-}
-
-/// The border of a node box: always the same width, so what is inside does not move with the
-/// state (selected, error).
-const BORDER: f32 = 2.0;
 
 fn abs(left: f32, top: f32) -> Node {
     Node {
@@ -529,471 +110,10 @@ fn abs(left: f32, top: f32) -> Node {
     }
 }
 
-/// Spawns the box of one node under `canvas`.
-fn spawn_node(
-    commands: &mut Commands,
-    theme: &InspectorFonts,
-    canvas: Entity,
-    b: &NodeBox,
-    info: &NodeInfo,
-    collapsed: bool,
-    atlas: Option<&Handle<Image>>,
-) -> (Entity, Entity) {
-    let border = theme.color(match (info.selected, info.diag) {
-        (_, 2) => token::STATUS_ERROR,
-        (true, _) => token::ACCENT_GRAPH,
-        (_, 1) => token::STATUS_WARNING,
-        _ => token::NODE_BORDER,
-    });
-    let height = if collapsed { geom::HEADER_H } else { b.size.y };
-    let root = commands
-        .spawn((
-            NodeView {
-                id: info.id.clone(),
-            },
-            Node {
-                width: Val::Px(NODE_W),
-                height: Val::Px(height),
-                border: UiRect::all(Val::Px(BORDER)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..abs(b.pos.x, b.pos.y)
-            },
-            BackgroundColor(theme.color(&token::NODE_BODY)),
-            BorderColor::all(border),
-            ZIndex(if info.selected { 2 } else { 1 }),
-            Pickable::IGNORE,
-            ChildOf(canvas),
-            Name::new(format!("node {}", info.id)),
-        ))
-        .id();
-    // The title bar.
-    let header = commands
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(geom::HEADER_H - BORDER),
-                border_radius: BorderRadius::top(Val::Px(5.0)),
-                overflow: Overflow::clip(),
-                ..abs(0.0, 0.0)
-            },
-            BackgroundColor(header_fill(theme, &info.header)),
-            Pickable::IGNORE,
-            ChildOf(root),
-        ))
-        .id();
-    commands.spawn((
-        Text::new(info.title.clone()),
-        font(theme, TextRole::BodyStrong),
-        TextColor(theme.color(&token::NODE_TITLE)),
-        TextLayout {
-            linebreak: LineBreak::NoWrap,
-            ..default()
-        },
-        abs(8.0, 4.0),
-        Pickable::IGNORE,
-        ChildOf(header),
-    ));
-    // A badge on the title bar when the node has a problem: red for an error, amber for a warning.
-    if info.diag > 0 {
-        let (color, glyph) = if info.diag == 2 {
-            (theme.color(&token::STATUS_ERROR), "!")
-        } else {
-            (theme.color(&token::STATUS_WARNING), "!")
-        };
-        let badge = commands
-            .spawn((
-                NodeBadge,
-                Node {
-                    width: Val::Px(16.0),
-                    height: Val::Px(16.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border_radius: BorderRadius::MAX,
-                    ..abs(
-                        NODE_W - BORDER * 2.0 - 22.0 - if info.eye.is_some() { 24.0 } else { 0.0 },
-                        4.0,
-                    )
-                },
-                BackgroundColor(color),
-                Pickable::IGNORE,
-                ChildOf(header),
-            ))
-            .id();
-        commands.spawn((
-            Text::new(glyph),
-            font(theme, TextRole::CaptionStrong),
-            TextColor(theme.color(&token::NODE_BADGE_TEXT)),
-            Pickable::IGNORE,
-            ChildOf(badge),
-        ));
-    }
-    // The preview's eye: open (an eye with a pupil) or closed (a line). Its hit zone is on the
-    // CPU (`geom::hit_test`), like everything else on the canvas.
-    if let Some(open) = info.eye {
-        let center =
-            Vec2::new(NODE_W - geom::EYE_FROM_RIGHT, geom::HEADER_H * 0.5) - Vec2::splat(BORDER);
-        let ink = theme.color(if open {
-            token::NODE_ICON
-        } else {
-            token::NODE_ICON_MUTED
-        });
-        if open {
-            let eye = commands
-                .spawn((
-                    Node {
-                        width: Val::Px(15.0),
-                        height: Val::Px(10.0),
-                        border: UiRect::all(Val::Px(1.5)),
-                        border_radius: BorderRadius::MAX,
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        ..abs(center.x - 7.5, center.y - 5.0)
-                    },
-                    BorderColor::all(ink),
-                    Pickable::IGNORE,
-                    EyeIcon,
-                    ChildOf(header),
-                ))
-                .id();
-            commands.spawn((
-                Node {
-                    width: Val::Px(4.5),
-                    height: Val::Px(4.5),
-                    border_radius: BorderRadius::MAX,
-                    ..default()
-                },
-                BackgroundColor(ink),
-                Pickable::IGNORE,
-                ChildOf(eye),
-            ));
-        } else {
-            commands.spawn((
-                Node {
-                    width: Val::Px(15.0),
-                    height: Val::Px(2.0),
-                    border_radius: BorderRadius::MAX,
-                    ..abs(center.x - 7.5, center.y - 1.0)
-                },
-                BackgroundColor(ink),
-                Pickable::IGNORE,
-                EyeIcon,
-                ChildOf(header),
-            ));
-        }
-    }
-    // Everything under the title bar collapses with it.
-    let body = commands
-        .spawn((
-            NodeBody,
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(b.size.y - geom::HEADER_H),
-                display: if collapsed {
-                    Display::None
-                } else {
-                    Display::Flex
-                },
-                ..abs(0.0, geom::HEADER_H - BORDER)
-            },
-            Pickable::IGNORE,
-            ChildOf(root),
-        ))
-        .id();
-    let dim = theme.color(&token::NODE_LABEL);
-    let text = theme.color(&token::TEXT_PRIMARY);
-    let dot = |commands: &mut Commands, x: f32, y: f32, port: &str, input: bool, ty: Option<Ty>| {
-        let rest = type_color(theme, ty);
-        let bad = input && info.bad_ports.iter().any(|p| p == port);
-        commands.spawn((
-            PortDot {
-                node: info.id.clone(),
-                port: port.to_string(),
-                input,
-                rest,
-            },
-            Node {
-                width: Val::Px(geom::PORT_R * 2.0),
-                height: Val::Px(geom::PORT_R * 2.0),
-                border: UiRect::all(Val::Px(if bad { 2.0 } else { 1.0 })),
-                border_radius: BorderRadius::MAX,
-                // Relative to the body (the box's inner corner is `BORDER` in from the edge).
-                ..abs(x - geom::PORT_R - BORDER, y - geom::HEADER_H - geom::PORT_R)
-            },
-            BackgroundColor(rest),
-            BorderColor::all(theme.color(if bad {
-                token::STATUS_ERROR
-            } else {
-                token::SURFACE_CANVAS
-            })),
-            Pickable::IGNORE,
-            ChildOf(body),
-        ));
-    };
-    for (i, r) in info.inputs.iter().enumerate() {
-        let y = geom::row_y(i);
-        dot(commands, 0.0, y, &r.name, true, r.ty);
-        // The row: the slot G6 puts a control in.
-        let row = commands
-            .spawn((
-                PortRow {
-                    node: info.id.clone(),
-                    port: r.name.clone(),
-                },
-                Node {
-                    height: Val::Px(geom::ROW_H),
-                    // The name gets what the control leaves; a long one is cut.
-                    width: if r.has_control {
-                        Val::Px(NODE_W - 10.0 - CONTROL_W - 14.0)
-                    } else {
-                        Val::Auto
-                    },
-                    overflow: Overflow::clip(),
-                    ..abs(10.0, y - geom::HEADER_H - geom::ROW_H * 0.5)
-                },
-                Pickable::IGNORE,
-                ChildOf(body),
-            ))
-            .id();
-        commands.spawn((
-            Text::new(r.text.clone()),
-            font(theme, TextRole::Small),
-            TextColor(if r.dim { dim } else { text }),
-            TextLayout {
-                linebreak: LineBreak::NoWrap,
-                ..default()
-            },
-            abs(0.0, 4.0),
-            Pickable::IGNORE,
-            ChildOf(row),
-        ));
-    }
-    place_controls(commands, body, info);
-    if let Some((v, swatch)) = &info.value {
-        let y = geom::row_y(0) - geom::HEADER_H - geom::ROW_H * 0.5;
-        let mut x = 10.0;
-        if let Some(c) = swatch {
-            commands.spawn((
-                Node {
-                    width: Val::Px(34.0),
-                    height: Val::Px(geom::ROW_H - 4.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    ..abs(x, y + 2.0)
-                },
-                BackgroundColor(Color::linear_rgba(c[0], c[1], c[2], 1.0)),
-                BorderColor::all(theme.color(&token::SURFACE_CANVAS)),
-                Pickable::IGNORE,
-                ChildOf(body),
-            ));
-            x += 40.0;
-        }
-        commands.spawn((
-            Text::new(v.clone()),
-            font(theme, TextRole::MonoSmall),
-            TextColor(text),
-            TextLayout {
-                linebreak: LineBreak::NoWrap,
-                ..default()
-            },
-            abs(x, y + 3.0),
-            Pickable::IGNORE,
-            ChildOf(body),
-        ));
-    }
-    for (i, (name, ty)) in info.outputs.iter().enumerate() {
-        let y = geom::row_y(i);
-        dot(commands, NODE_W, y, name, false, *ty);
-        commands.spawn((
-            Text::new(name.clone()),
-            font(theme, TextRole::Small),
-            TextColor(dim),
-            TextLayout {
-                linebreak: LineBreak::NoWrap,
-                justify: Justify::Right,
-            },
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(10.0),
-                top: Val::Px(y - geom::HEADER_H - geom::ROW_H * 0.5 + 3.0),
-                ..default()
-            },
-            Pickable::IGNORE,
-            ChildOf(body),
-        ));
-    }
-    if let Some(t) = b.thumb {
-        spawn_thumb(commands, theme, body, t, &info.preview, atlas);
-    }
-    (root, body)
-}
-
-/// Marks the eye icon of a node (a test finds it).
-#[derive(Component)]
-pub struct EyeIcon;
-
-/// Marks the picture of a node's thumbnail (its `ImageNode` shows the tile).
-#[derive(Component)]
-pub struct ThumbPicture;
-
-/// The preview slot under the ports: the tile (or a placeholder, or the reason there is none)
-/// with the size and shape buttons on its corner.
-fn spawn_thumb(
-    commands: &mut Commands,
-    theme: &InspectorFonts,
-    body: Entity,
-    t: Rect,
-    info: &PreviewInfo,
-    atlas: Option<&Handle<Image>>,
-) {
-    let size = t.size();
-    // Relative to the body (see `place_controls`).
-    let frame = Node {
-        width: Val::Px(size.x),
-        height: Val::Px(size.y),
-        border: UiRect::all(Val::Px(1.0)),
-        border_radius: BorderRadius::all(Val::Px(3.0)),
-        overflow: Overflow::clip(),
-        ..abs(t.min.x - BORDER, t.min.y - geom::HEADER_H)
-    };
-    let dim = theme.color(&token::NODE_LABEL);
-    let slot = commands
-        .spawn((
-            frame,
-            BackgroundColor(theme.color(&token::NODE_SLOT)),
-            BorderColor::all(theme.color(&token::NODE_SLOT_BORDER)),
-            Pickable::IGNORE,
-            ChildOf(body),
-        ))
-        .id();
-    match info {
-        PreviewInfo::Tile { rect, .. } => {
-            if let Some(image) = atlas {
-                commands.spawn((
-                    ThumbPicture,
-                    ImageNode {
-                        image: image.clone(),
-                        rect: Some(Rect::new(
-                            rect[0] as f32,
-                            rect[1] as f32,
-                            rect[2] as f32,
-                            rect[3] as f32,
-                        )),
-                        ..default()
-                    },
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                    ChildOf(slot),
-                ));
-            }
-        }
-        PreviewInfo::Pending { .. } => {
-            commands.spawn((
-                Text::new("…"),
-                font(theme, TextRole::BodyStrong),
-                TextColor(dim),
-                abs(size.x * 0.5 - 6.0, size.y * 0.5 - 10.0),
-                Pickable::IGNORE,
-                ChildOf(slot),
-            ));
-        }
-        PreviewInfo::Why(why) => {
-            commands.spawn((
-                Text::new(format!("no thumbnail: {why}")),
-                font(theme, TextRole::Caption),
-                TextColor(dim),
-                TextLayout {
-                    linebreak: LineBreak::WordBoundary,
-                    ..default()
-                },
-                Node {
-                    width: Val::Px(size.x - 8.0),
-                    ..abs(4.0, 3.0)
-                },
-                Pickable::IGNORE,
-                ChildOf(slot),
-            ));
-        }
-        PreviewInfo::Off => {}
-    }
-    // The size and the shape buttons, on the picture (not on the reason).
-    if matches!(info, PreviewInfo::Tile { .. } | PreviewInfo::Pending { .. }) {
-        let (size_btn, shape_btn) = geom::thumb_buttons(t);
-        let (large, sphere) = match info {
-            PreviewInfo::Tile { large, sphere, .. } | PreviewInfo::Pending { large, sphere } => {
-                (*large, *sphere)
-            }
-            _ => (false, false),
-        };
-        let btn_bg = theme.color(&token::NODE_BUTTON_BG);
-        let ink = theme.color(&token::NODE_ICON);
-        let at = |r: Rect| {
-            let local = r.min - t.min - Vec2::splat(1.0);
-            abs(local.x, local.y)
-        };
-        let b1 = commands
-            .spawn((
-                Node {
-                    width: Val::Px(geom::THUMB_BTN),
-                    height: Val::Px(geom::THUMB_BTN),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..at(size_btn)
-                },
-                BackgroundColor(btn_bg),
-                Pickable::IGNORE,
-                ChildOf(slot),
-            ))
-            .id();
-        commands.spawn((
-            Text::new(if large { "L" } else { "S" }),
-            font(theme, TextRole::CaptionStrong),
-            TextColor(ink),
-            Pickable::IGNORE,
-            ChildOf(b1),
-        ));
-        let b2 = commands
-            .spawn((
-                Node {
-                    width: Val::Px(geom::THUMB_BTN),
-                    height: Val::Px(geom::THUMB_BTN),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..at(shape_btn)
-                },
-                BackgroundColor(btn_bg),
-                Pickable::IGNORE,
-                ChildOf(slot),
-            ))
-            .id();
-        commands.spawn((
-            Node {
-                width: Val::Px(8.0),
-                height: Val::Px(8.0),
-                border: UiRect::all(Val::Px(1.5)),
-                border_radius: if sphere {
-                    BorderRadius::MAX
-                } else {
-                    BorderRadius::all(Val::Px(1.0))
-                },
-                ..default()
-            },
-            BorderColor::all(ink),
-            Pickable::IGNORE,
-            ChildOf(b2),
-        ));
-    }
-}
-
 /// The frame of a group: a translucent box behind its nodes with a title bar.
 fn spawn_group(
     commands: &mut Commands,
-    theme: &InspectorFonts,
+    theme: &PrismTheme,
     canvas: Entity,
     g: &prism_nodes::Group,
     r: Rect,
@@ -1013,15 +133,15 @@ fn spawn_group(
             Node {
                 width: Val::Px(r.width()),
                 height: Val::Px(r.height()),
-                border: UiRect::all(Val::Px(2.0)),
+                border: UiRect::all(Val::Px(if selected { 2.0 } else { 1.0 })),
                 border_radius: BorderRadius::all(Val::Px(10.0)),
                 ..abs(r.min.x, r.min.y)
             },
-            BackgroundColor(base.with_alpha(0.10)),
+            BackgroundColor(base.with_alpha(0.06)),
             BorderColor::all(if selected {
                 theme.color(&token::ACCENT_GRAPH)
             } else {
-                base.with_alpha(0.75)
+                base.with_alpha(0.55)
             }),
             ZIndex(-2),
             Pickable::IGNORE,
@@ -1037,7 +157,7 @@ fn spawn_group(
                 border_radius: BorderRadius::top(Val::Px(8.0)),
                 ..abs(0.0, 0.0)
             },
-            BackgroundColor(base.with_alpha(0.32)),
+            BackgroundColor(base.with_alpha(0.20)),
             Pickable::IGNORE,
             ChildOf(root),
         ))
@@ -1060,7 +180,7 @@ fn spawn_group(
 /// A sticky note: a yellow box with wrapped text and a resize corner.
 fn spawn_comment(
     commands: &mut Commands,
-    theme: &InspectorFonts,
+    theme: &PrismTheme,
     canvas: Entity,
     text: &str,
     r: Rect,
@@ -1115,6 +235,33 @@ fn spawn_comment(
     root
 }
 
+impl SyncState {
+    /// The category color token of a node, for the minimap.
+    pub(crate) fn category_of(&self, id: &str) -> Option<&bevy::feathers::theme::ThemeToken> {
+        self.infos.get(id).map(|i| &i.category.token)
+    }
+
+    /// The title a node shows.
+    pub(crate) fn title_of(&self, id: &str) -> Option<String> {
+        self.infos.get(id).map(|i| i.title.clone())
+    }
+
+    /// The name of a node's category.
+    pub(crate) fn category_name(&self, id: &str) -> Option<String> {
+        self.infos.get(id).map(|i| i.category.name.clone())
+    }
+
+    /// The library's description of a node's function.
+    pub(crate) fn description(&self, id: &str) -> Option<String> {
+        self.infos.get(id).and_then(|i| i.description.clone())
+    }
+
+    /// How many nodes are spawned (the bench and the tests count them).
+    pub fn spawned_nodes(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
 fn despawn_all(commands: &mut Commands, st: &mut SyncState) {
     for (_, n) in st.nodes.drain() {
         commands.entity(n.entity).despawn();
@@ -1125,7 +272,9 @@ fn despawn_all(commands: &mut Commands, st: &mut SyncState) {
     for e in st.frames.drain(..) {
         commands.entity(e).despawn();
     }
+    st.infos.clear();
     st.built = None;
+    st.nodes_key = None;
     st.wires_key = None;
     st.frames_key = None;
 }
@@ -1135,7 +284,9 @@ struct WireSpec {
     a: Vec2,
     b: Vec2,
     color: LinearRgba,
+    /// In canvas units.
     width: f32,
+    look: WireLook,
 }
 
 fn wire_node(spec: &WireSpec) -> (Node, WireUniform) {
@@ -1150,27 +301,59 @@ fn wire_node(spec: &WireSpec) -> (Node, WireUniform) {
     let (p0, p3) = (spec.a - lo, spec.b - lo);
     (
         node,
-        WireUniform {
-            pts: Vec4::new(p0.x, p0.y, p3.x, p3.y),
-            params: Vec4::new(
-                spec.width,
-                size.x,
-                size.y,
-                geom::wire_tangent(spec.a, spec.b),
-            ),
-            color: Vec4::new(
+        wire_uniform(
+            Vec4::new(p0.x, p0.y, p3.x, p3.y),
+            size,
+            spec.width,
+            geom::wire_tangent(spec.a, spec.b),
+            Vec4::new(
                 spec.color.red,
                 spec.color.green,
                 spec.color.blue,
                 spec.color.alpha,
             ),
-        },
+            spec.look,
+        ),
     )
 }
 
 fn quant(r: Rect) -> [i32; 4] {
     let q = |v: f32| (v / 64.0).floor() as i32;
     [q(r.min.x), q(r.min.y), q(r.max.x), q(r.max.y)]
+}
+
+/// The zoom's bucket for what is drawn at a constant size on screen (a wire is 2 px at any zoom):
+/// a step of about 20%, so that the wires are rewritten a few times in a zoom, not on every frame.
+fn zoom_bucket(zoom: f32) -> i32 {
+    (zoom.ln() / 0.2).round() as i32
+}
+
+/// The width of a wire in canvas units for 2 screen px at this zoom's bucket.
+fn wire_width(zoom: f32) -> f32 {
+    2.0 / (zoom_bucket(zoom) as f32 * 0.2).exp()
+}
+
+/// The nodes the pointer or the selection make live: their inline values are real controls. A
+/// large selection is not (a hundred nodes with number inputs would be thousands of entities).
+fn hot_set(c: &NodeCanvas, session: &Session) -> HashSet<String> {
+    let mut set: HashSet<String> = HashSet::new();
+    if session.selection.nodes.len() <= 6 {
+        set.extend(session.selection.nodes.iter().cloned());
+    }
+    if let Some(h) = &c.hot_hover {
+        set.insert(h.clone());
+    }
+    set
+}
+
+/// The border of a node box at rest, hovered, with a warning or an error.
+fn border_color(theme: &PrismTheme, diag: u8, hovered: bool) -> Color {
+    theme.color(match (diag, hovered) {
+        (2, _) => token::STATUS_ERROR,
+        (1, _) => token::STATUS_WARNING,
+        (_, true) => token::NODE_BORDER_HOVER,
+        _ => token::NODE_BORDER,
+    })
 }
 
 /// Keeps the layout, the boxes and the wires in step with the model.
@@ -1180,15 +363,17 @@ pub(crate) fn sync_canvas(
     editor: Res<GraphEditor>,
     index: Option<Res<PgraphIndex>>,
     library: Option<Res<NodeLibrary>>,
-    fonts: Option<Res<InspectorFonts>>,
+    theme: Option<Res<PrismTheme>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut canvases: Query<(&mut NodeCanvas, Option<&ComputedNode>)>,
     mut nodes: Query<&mut Node>,
+    mut borders: Query<&mut BorderColor>,
     mut materials: ResMut<Assets<WireMaterial>>,
     previews: Option<Res<GraphPreviews>>,
+    mut saved: ResMut<CanvasViews>,
 ) {
-    let Some(fonts) = fonts else { return };
-    let fonts = &*fonts;
+    let Some(theme) = theme else { return };
+    let fonts = &*theme;
     let sf = windows.single().map_or(1.0, Window::scale_factor);
     for (mut c, computed) in &mut canvases {
         if let Some(cn) = computed {
@@ -1213,7 +398,7 @@ pub(crate) fn sync_canvas(
             if c.sync.built.is_some() || !c.sync.nodes.is_empty() {
                 let c = &mut *c;
                 if let Some(p) = c.path.take() {
-                    c.views.insert(p, (c.zoom, c.offset));
+                    saved.remember(&p, c.zoom, c.offset, &c.folds);
                 }
                 despawn_all(&mut commands, &mut c.sync);
                 c.boxes.clear();
@@ -1240,27 +425,37 @@ pub(crate) fn sync_canvas(
         if c.path.as_deref() != Some(session.path.as_str()) {
             let c = &mut *c;
             if let Some(old) = c.path.take() {
-                c.views.insert(old, (c.zoom, c.offset));
+                saved.remember(&old, c.zoom, c.offset, &c.folds);
             }
             despawn_all(&mut commands, &mut c.sync);
             c.path = Some(session.path.clone());
-            match c.views.get(&session.path).copied() {
-                Some((z, o)) => {
-                    c.zoom = z;
-                    c.offset = o;
+            c.motion.stop();
+            match saved.get(&session.path) {
+                Some(v) => {
+                    c.zoom = v.zoom;
+                    c.offset = v.offset;
+                    c.folds = v.folds.clone();
                 }
-                None => c.sync.frame_all = true,
+                None => {
+                    c.sync.frame_all = true;
+                    c.folds.clear();
+                }
             }
         }
         let lib_gen = library.as_ref().map_or(0, |l| l.generation());
         let idx_gen = index.as_ref().map_or(0, |i| i.generation);
         let prev_gen = previews.as_ref().map_or(0, |p| p.generation);
+        let folds_hash = {
+            let mut v: Vec<(&String, u8)> = c.folds.iter().map(|(k, f)| (k, *f as u8)).collect();
+            v.sort();
+            hash_of(&v)
+        };
         let key = (
             session.path.clone(),
             session.revision,
             lib_gen,
             idx_gen,
-            prev_gen,
+            prev_gen ^ folds_hash,
         );
         let collapsed = c.collapsed();
         let rebuilt = c.sync.built.as_ref() != Some(&key);
@@ -1272,6 +467,12 @@ pub(crate) fn sync_canvas(
                 library.as_deref(),
             );
             let store = session.store(&env);
+            let wires = wires_of(&session.graph);
+            // The outputs that have a wire (for the fold to the connected ports).
+            let used: HashSet<(String, String)> = wires
+                .iter()
+                .map(|w| (w.from.clone(), w.port.clone().unwrap_or_default()))
+                .collect();
             let mut described: Vec<(NodeBox, NodeInfo)> =
                 Vec::with_capacity(session.graph.nodes.len());
             for n in &session.graph.nodes {
@@ -1287,7 +488,8 @@ pub(crate) fn sync_canvas(
                         shape: ThumbShape::Quad,
                     },
                 };
-                described.push(describe(
+                let fold = c.folds.get(&n.id).copied().unwrap_or_default();
+                described.push(node::describe(
                     session,
                     n,
                     &ins,
@@ -1295,6 +497,8 @@ pub(crate) fn sync_canvas(
                     &env.library,
                     selected,
                     &look,
+                    fold,
+                    &used,
                 ));
             }
             // Selected nodes are drawn last (on top) and hit first.
@@ -1305,7 +509,7 @@ pub(crate) fn sync_canvas(
                 .map(|(i, (b, _))| (b.id.as_str(), i))
                 .collect();
             let mut wire_list = Vec::new();
-            for w in wires_of(&session.graph) {
+            for w in wires {
                 let (Some(&fi), Some(&ti)) = (
                     index_of.get(w.from.as_str()),
                     index_of.get(w.to.node.as_str()),
@@ -1343,12 +547,66 @@ pub(crate) fn sync_canvas(
                     badge,
                 });
             }
-            // Spawn, rebuild or move the boxes.
-            let mut seen: HashSet<String> = HashSet::new();
-            for (b, info) in &described {
-                seen.insert(b.id.clone());
-                let sig = hash_of(&format!("{info:?}{}", b.size.y));
-                match c.sync.nodes.get_mut(&b.id) {
+            let mut boxes = Vec::with_capacity(described.len());
+            c.sync.infos.clear();
+            for (b, info) in described {
+                c.sync.infos.insert(b.id.clone(), info);
+                boxes.push(b);
+            }
+            c.boxes = boxes;
+            c.wire_list = wire_list;
+            c.sync.infos_gen += 1;
+            c.sync.built = Some(key);
+            c.sync.nodes_key = None;
+        }
+        // The nodes the view reaches: spawned, rebuilt when what they show changes, moved when
+        // only their position did; the others do not exist (§7.1, the author's budget).
+        let hot = hot_set(&c, session);
+        let vis = geom::visible(c.size, c.zoom, c.offset);
+        let grow = vis.size() * 0.2;
+        let reach = Rect::from_corners(vis.min - grow, vis.max + grow);
+        let atlas_gen = previews.as_ref().map_or(0, |p| p.generation);
+        let hover_node = c.hover.node().map(str::to_string);
+        let nodes_key = hash_of(&(
+            c.sync.built.clone(),
+            quant(reach),
+            collapsed,
+            {
+                let mut h: Vec<&String> = hot.iter().collect();
+                h.sort();
+                h.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")
+            },
+            atlas_gen,
+            hover_node.clone(),
+        ));
+        if c.sync.nodes_key != Some(nodes_key) {
+            let NodeCanvas { boxes, sync, .. } = &mut *c;
+            sync.nodes_key = Some(nodes_key);
+            let mut seen: HashSet<&str> = HashSet::new();
+            let atlas = previews.as_ref().and_then(|p| p.image());
+            for b in boxes.iter() {
+                let Some(info) = sync.infos.get(&b.id) else {
+                    continue;
+                };
+                if b.rect(collapsed).intersect(reach).is_empty() {
+                    continue;
+                }
+                seen.insert(b.id.as_str());
+                // Live controls and the thumbnail's buttons exist only on a hot node that has
+                // something to show for it.
+                let is_hot = !collapsed
+                    && hot.contains(&b.id)
+                    && (!info.controls.is_empty() || info.preview.is_picture());
+                let hovered = hover_node.as_deref() == Some(b.id.as_str());
+                // A hot node's controls are live and keep their own values; the others show them
+                // as text, so a value that changed is a new box.
+                let values = if is_hot {
+                    String::new()
+                } else {
+                    format!("{:?}", info.pill.0)
+                };
+                let sig = hash_of(&format!("{info:?}{}{collapsed}{is_hot}{values}", b.size.y));
+                match sync.nodes.get_mut(&b.id) {
                     Some(e) if e.sig == sig => {
                         if e.pos != b.pos
                             && let Ok(mut n) = nodes.get_mut(e.entity)
@@ -1357,62 +615,49 @@ pub(crate) fn sync_canvas(
                             n.top = Val::Px(b.pos.y);
                             e.pos = b.pos;
                         }
+                        if e.hovered != hovered {
+                            e.hovered = hovered;
+                            if let Ok(mut bc) = borders.get_mut(e.entity) {
+                                *bc = BorderColor::all(border_color(fonts, info.diag, hovered));
+                            }
+                        }
                     }
                     old => {
                         if let Some(e) = old {
                             commands.entity(e.entity).despawn();
                         }
-                        let (entity, body) = spawn_node(
+                        let spawned = node::spawn_node(
                             &mut commands,
                             fonts,
                             canvas_e,
                             b,
                             info,
                             collapsed,
-                            previews.as_ref().and_then(|p| p.image()),
+                            is_hot,
+                            hovered,
+                            atlas,
                         );
-                        c.sync.nodes.insert(
+                        sync.nodes.insert(
                             b.id.clone(),
                             NodeEntry {
-                                entity,
-                                body,
+                                entity: spawned.root,
                                 sig,
                                 pos: b.pos,
-                                height: b.size.y,
+                                hovered,
                             },
                         );
                     }
                 }
             }
-            let gone: Vec<String> = c
-                .sync
+            let gone: Vec<String> = sync
                 .nodes
                 .keys()
-                .filter(|k| !seen.contains(*k))
+                .filter(|k| !seen.contains(k.as_str()))
                 .cloned()
                 .collect();
             for k in gone {
-                if let Some(e) = c.sync.nodes.remove(&k) {
+                if let Some(e) = sync.nodes.remove(&k) {
                     commands.entity(e.entity).despawn();
-                }
-            }
-            c.boxes = described.into_iter().map(|(b, _)| b).collect();
-            c.wire_list = wire_list;
-            c.sync.built = Some(key);
-        }
-        // Collapse: the title bar only.
-        if c.sync.collapsed != collapsed {
-            c.sync.collapsed = collapsed;
-            for e in c.sync.nodes.values() {
-                if let Ok(mut n) = nodes.get_mut(e.entity) {
-                    n.height = Val::Px(if collapsed { geom::HEADER_H } else { e.height });
-                }
-                if let Ok(mut n) = nodes.get_mut(e.body) {
-                    n.display = if collapsed {
-                        Display::None
-                    } else {
-                        Display::Flex
-                    };
                 }
             }
         }
@@ -1470,50 +715,104 @@ pub(crate) fn sync_canvas(
             Gesture::Wire { moving, .. } => moving.clone(),
             _ => None,
         };
-        let vis = geom::visible(c.size, c.zoom, c.offset);
-        let vis = Rect::from_corners(vis.min - Vec2::splat(160.0), vis.max + Vec2::splat(160.0));
-        let sel_hash = hash_of(&session.selection.wires.iter().collect::<Vec<_>>());
+        let vis_w = Rect::from_corners(vis.min - Vec2::splat(160.0), vis.max + Vec2::splat(160.0));
+        let sel_hash = hash_of(&(
+            session.selection.wires.iter().collect::<Vec<_>>(),
+            session.selection.nodes.iter().collect::<Vec<_>>(),
+        ));
+        let look_hash = hash_of(&(
+            zoom_bucket(c.zoom),
+            theme.reduce_motion,
+            c.flow_all,
+            c.hover.wire().cloned(),
+            c.cut_hits.iter().collect::<Vec<_>>(),
+            session.animated.iter().collect::<Vec<_>>(),
+        ));
         let wkey: WiresKey = (
             session.revision,
             collapsed,
             moving.clone(),
-            quant(vis),
+            quant(vis_w),
             sel_hash,
+            look_hash,
         );
         if c.sync.wires_key.as_ref() != Some(&wkey) || rebuilt {
             c.sync.wires_key = Some(wkey);
             let mut live: HashSet<Target> = HashSet::new();
             let list = c.wire_list.clone();
+            let focus = !session.selection.nodes.is_empty();
+            let hovered_wire = c.hover.wire().cloned();
+            let width = wire_width(c.zoom);
+            let mut flowing = 0usize;
             for w in &list {
                 if moving.as_ref() == Some(&w.to) {
                     continue;
                 }
                 let a = c.boxes[w.from_at.0].output_at(w.from_at.1, collapsed);
                 let b = c.boxes[w.to_at.0].input_at(w.to_at.1, collapsed);
-                if geom::wire_bounds(a, b, 4.0).intersect(vis).is_empty() {
+                if geom::wire_bounds(a, b, 4.0).intersect(vis_w).is_empty() {
                     continue;
                 }
                 live.insert(w.to.clone());
                 let selected = session.selection.wires.contains(&w.to);
-                let col = type_color(fonts, w.ty);
-                let color = if selected {
-                    LinearRgba::new(1.0, 1.0, 1.0, 1.0)
+                let hovered = hovered_wire.as_ref() == Some(&w.to);
+                let cut = c.cut_hits.contains(&w.to);
+                // The wires of the selected nodes brighten and the rest dim while there is a
+                // selection (§4.3 "focus").
+                let touches = session.selection.nodes.contains(&w.from.node)
+                    || session.selection.nodes.contains(&w.to.node);
+                let (mut col, mut alpha, mut wwidth) = (type_color(fonts, w.ty), 0.85, width);
+                if focus && !selected {
+                    alpha = if touches { 1.0 } else { 0.55 };
+                    if touches {
+                        wwidth = width * 1.2;
+                    }
+                }
+                if hovered {
+                    alpha = 1.0;
+                    wwidth = width * 1.5;
+                }
+                if selected {
+                    col = fonts.color(&token::ACCENT_GRAPH);
+                    alpha = 1.0;
+                    wwidth = width * 1.5;
+                }
+                if cut {
+                    col = fonts.color(&token::WIRE_CUT);
+                    alpha = 1.0;
+                    wwidth = width * 1.5;
+                }
+                // Dashes travel along the wires whose value changes in time (`Compiled::animated`)
+                // or all of them with "show data flow": free on the CPU (the shader reads
+                // `globals.time`), at most 120 at once, and still under `reduce_motion`.
+                let animated = c.flow_all || session.animated.contains(&w.from.node);
+                let look = if !animated {
+                    WireLook::Solid
+                } else if theme.reduce_motion || flowing >= MAX_FLOWING {
+                    WireLook::Dashed
                 } else {
-                    col.to_linear()
+                    flowing += 1;
+                    WireLook::Flow
                 };
+                let show_badge = w.badge.is_some() && (hovered || selected || c.zoom >= 1.25);
                 let spec = WireSpec {
                     a,
                     b,
-                    color,
-                    width: if selected { 4.0 } else { 2.5 },
+                    color: col.to_linear().with_alpha(alpha),
+                    width: wwidth,
+                    look,
                 };
-                let hash = hash_of(&format!(
-                    "{:?}{:?}{:?}{:?}",
+                let hash = hash_of(&(
                     (a.x.to_bits(), a.y.to_bits(), b.x.to_bits(), b.y.to_bits()),
+                    (alpha.to_bits(), wwidth.to_bits()),
                     selected,
+                    hovered,
+                    cut,
                     w.ty,
-                    w.badge
+                    show_badge,
+                    look as u8,
                 ));
+                let badge = show_badge.then_some(w.badge.as_deref()).flatten();
                 if let Some(e) = c.sync.wires.get_mut(&w.to) {
                     if e.hash == hash {
                         continue;
@@ -1525,7 +824,7 @@ pub(crate) fn sync_canvas(
                     }
                     let h = materials.add(WireMaterial { u });
                     commands.entity(e.entity).insert(MaterialNode(h));
-                    respawn_badge(&mut commands, fonts, e.entity, &spec, w.badge.as_deref());
+                    respawn_badge(&mut commands, fonts, e.entity, &spec, badge);
                     continue;
                 }
                 let (node, u) = wire_node(&spec);
@@ -1540,11 +839,12 @@ pub(crate) fn sync_canvas(
                         ChildOf(canvas_e),
                     ))
                     .id();
-                respawn_badge(&mut commands, fonts, entity, &spec, w.badge.as_deref());
+                respawn_badge(&mut commands, fonts, entity, &spec, badge);
                 c.sync
                     .wires
                     .insert(w.to.clone(), WireEntry { entity, hash });
             }
+            c.sync.flowing = flowing;
             let gone: Vec<Target> = c
                 .sync
                 .wires
@@ -1615,7 +915,7 @@ pub(crate) fn report_previews(
         let mut seen: Vec<(bool, f32, &str)> = c
             .boxes
             .iter()
-            .filter(|b| !b.rect(false).intersect(view).is_empty())
+            .filter(|b| b.fold != Fold::Title && !b.rect(false).intersect(view).is_empty())
             .map(|b| {
                 (
                     !session.selection.nodes.contains(&b.id),
@@ -1641,10 +941,11 @@ pub(crate) fn report_previews(
     }
 }
 
-/// The badge of a converted wire: a small label at the middle of the curve (the node's children).
+/// The badge of a converted wire: a small label at the middle of the curve (the node's children),
+/// shown on hover, on selection and from zoom 1.25 (§4.3), so a graph of 70 wires has no 70 pills.
 fn respawn_badge(
     commands: &mut Commands,
-    theme: &InspectorFonts,
+    theme: &PrismTheme,
     wire: Entity,
     spec: &WireSpec,
     badge: Option<&str>,
@@ -1654,6 +955,7 @@ fn respawn_badge(
     let pad = 16.0 + spec.width;
     let lo = geom::wire_bounds(spec.a, spec.b, pad).min;
     let mid = geom::wire_point(spec.a, spec.b, 0.5) - lo;
+    let w = node::text_w(text, 11.0, true) + 8.0;
     commands.spawn((
         Text::new(text.to_string()),
         font(theme, TextRole::MonoSmall),
@@ -1663,33 +965,55 @@ fn respawn_badge(
             ..default()
         },
         Node {
-            padding: UiRect::axes(Val::Px(3.0), Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(3.0)),
-            ..abs(mid.x - 22.0, mid.y - 7.0)
+            padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            ..abs(mid.x - w * 0.5, mid.y - 8.0)
         },
         BackgroundColor(theme.color(&token::CARD_BG)),
+        BorderColor::all(theme.color(&token::BORDER_DEFAULT)),
         Pickable::IGNORE,
         ChildOf(wire),
     ));
 }
 
-/// The pan and zoom transform, the grid, the marquee, the ghost wire and the ports that light up
-/// while a wire is dragged.
+/// A line of a pool at a view-space rectangle, rotated: a guide or a segment of the cut stroke.
+fn line_node(a: Vec2, b: Vec2, thick: f32) -> (Node, UiTransform) {
+    let len = a.distance(b).max(1.0);
+    let mid = (a + b) * 0.5;
+    let angle = (b - a).y.atan2((b - a).x);
+    (
+        Node {
+            width: Val::Px(len),
+            height: Val::Px(thick),
+            ..abs(mid.x - len * 0.5, mid.y - thick * 0.5)
+        },
+        UiTransform::from_rotation(Rot2::radians(angle)),
+    )
+}
+
+/// The pan and zoom transform, the grid, the marquee, the ghost wire, the guides, the cut stroke
+/// and the ports that light up while a wire is dragged or the pointer is over them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_overlays(
     mut commands: Commands,
-    editor: Res<GraphEditor>,
-    mut canvases: Query<&mut NodeCanvas>,
-    mut transforms: Query<&mut UiTransform>,
+    mut canvases: Query<(Entity, &mut NodeCanvas)>,
+    mut transforms: Query<&mut UiTransform, Without<PortDot>>,
     mut nodes: Query<&mut Node>,
-    mut dots: Query<(&PortDot, &mut BackgroundColor)>,
+    mut dots: Query<(
+        &PortDot,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        &mut UiTransform,
+    )>,
     mut grids: ResMut<Assets<GridMaterial>>,
     mut materials: ResMut<Assets<WireMaterial>>,
     theme: Option<Res<PrismTheme>>,
+    mut saved: ResMut<CanvasViews>,
 ) {
     let Some(theme) = theme else { return };
     let theme = &*theme;
-    for mut c in &mut canvases {
+    for (viewport, mut c) in &mut canvases {
         let (zoom, offset, size) = (c.zoom, c.offset, c.size);
         if c.sync.view_applied != Some((zoom, offset, size)) {
             c.sync.view_applied = Some((zoom, offset, size));
@@ -1700,11 +1024,15 @@ pub(crate) fn sync_overlays(
                     ..UiTransform::IDENTITY
                 };
             }
+            if let Some(p) = c.path.clone() {
+                saved.remember(&p, zoom, offset, &c.folds);
+            }
             let u = GridUniform {
                 view: Vec4::new(offset.x, offset.y, zoom, 24.0),
                 size: Vec4::new(size.x, size.y, 0.0, 0.0),
                 background: linear_vec4(theme.color(&token::SURFACE_CANVAS)),
                 dot: linear_vec4(theme.color(&token::CANVAS_DOT)),
+                major: linear_vec4(theme.color(&token::CANVAS_DOT_MAJOR)),
             };
             let grid = c.grid;
             // One material for the grid, made on first use.
@@ -1748,7 +1076,8 @@ pub(crate) fn sync_overlays(
                         a,
                         b: *end,
                         color: type_color(theme, *ty).to_linear().with_alpha(0.9),
-                        width: 3.0,
+                        width: wire_width(c.zoom) * 1.5,
+                        look: WireLook::Solid,
                     };
                     let hash = hash_of(&(
                         a.x.to_bits(),
@@ -1792,12 +1121,107 @@ pub(crate) fn sync_overlays(
             }
             _ => {}
         }
-        // The ports a dragged wire can go to are bright; the others fade.
+        // The smart guides: at most six lines from a pool, spawned on the first use, hidden when
+        // idle (an idle canvas does nothing here but compare two empty lists).
+        if c.sync.guides_drawn != c.guides {
+            let guides = c.guides.clone();
+            while c.sync.guide_pool.len() < guides.len().min(geom::MAX_GUIDES) {
+                let canvas = c.canvas;
+                let e = commands
+                    .spawn((
+                        Node {
+                            display: Display::None,
+                            position_type: PositionType::Absolute,
+                            ..default()
+                        },
+                        BackgroundColor(theme.color(&token::ACCENT_GRAPH)),
+                        ZIndex(4),
+                        Pickable::IGNORE,
+                        ChildOf(canvas),
+                        Name::new("smart guide"),
+                    ))
+                    .id();
+                c.sync.guide_pool.push(e);
+            }
+            // A guide is 1 screen px thick whatever the zoom.
+            let thick = 1.0 / c.zoom;
+            for (i, e) in c.sync.guide_pool.iter().enumerate() {
+                let Ok(mut n) = nodes.get_mut(*e) else {
+                    continue;
+                };
+                match guides.get(i) {
+                    Some(g) => {
+                        n.display = Display::Flex;
+                        if g.vertical {
+                            n.left = Val::Px(g.at - thick * 0.5);
+                            n.top = Val::Px(g.from);
+                            n.width = Val::Px(thick);
+                            n.height = Val::Px((g.to - g.from).max(1.0));
+                        } else {
+                            n.left = Val::Px(g.from);
+                            n.top = Val::Px(g.at - thick * 0.5);
+                            n.width = Val::Px((g.to - g.from).max(1.0));
+                            n.height = Val::Px(thick);
+                        }
+                    }
+                    None => n.display = Display::None,
+                }
+            }
+            c.sync.guides_drawn = guides;
+        }
+        // The cut stroke: one rotated bar per segment of the path, in view space.
+        let cut_now = if matches!(c.gesture, Gesture::Cut) {
+            (c.cut.len(), c.pointer)
+        } else {
+            (0, Vec2::ZERO)
+        };
+        if c.sync.cut_drawn != cut_now {
+            c.sync.cut_drawn = cut_now;
+            let mut pts = c.cut.clone();
+            if matches!(c.gesture, Gesture::Cut) {
+                pts.push(c.pointer);
+            }
+            let segments = pts.len().saturating_sub(1);
+            let viewport = Some(viewport);
+            while c.sync.cut_pool.len() < segments {
+                if let Some(vp) = viewport {
+                    let e = commands
+                        .spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                ..default()
+                            },
+                            BackgroundColor(theme.color(&token::WIRE_CUT)),
+                            ZIndex(6),
+                            Pickable::IGNORE,
+                            ChildOf(vp),
+                            Name::new("cut stroke"),
+                        ))
+                        .id();
+                    c.sync.cut_pool.push(e);
+                } else {
+                    break;
+                }
+            }
+            for (i, e) in c.sync.cut_pool.clone().into_iter().enumerate() {
+                if i < segments {
+                    let (node, t) = line_node(pts[i], pts[i + 1], 2.0);
+                    commands.entity(e).insert((node, t));
+                } else {
+                    commands.entity(e).despawn();
+                }
+            }
+            c.sync.cut_pool.truncate(segments);
+        }
+        // The ports a dragged wire can go to are bright; the others fade. A hovered port grows.
         let dragging = match &c.gesture {
             Gesture::Wire { ty, .. } => Some(*ty),
             _ => None,
         };
-        if dragging.is_some() || c.sync.highlighted {
+        let hover = c.hover.clone();
+        let hover_changed = c.sync.hover_drawn != hover;
+        if dragging.is_some() || c.sync.highlighted || hover_changed {
+            c.sync.hover_drawn = hover.clone();
             let mut ok: HashSet<(&str, &str)> = HashSet::new();
             if let Some(ty) = dragging {
                 for b in &c.boxes {
@@ -1808,24 +1232,45 @@ pub(crate) fn sync_overlays(
                     }
                 }
             }
-            for (d, mut bgc) in &mut dots {
-                let want = match dragging {
+            let canvas_bg = theme.color(&token::SURFACE_CANVAS);
+            for (d, mut bgc, mut border, mut tr) in &mut dots {
+                // While a wire is dragged the fit ports glow, the others dim to 35% (§4.3).
+                let tint = |c: Color| match dragging {
                     Some(_) if d.input => {
                         if ok.contains(&(d.node.as_str(), d.port.as_str())) {
-                            d.rest.lighter(0.25)
+                            c.lighter(0.25)
                         } else {
-                            d.rest.with_alpha(0.25)
+                            c.with_alpha(0.35)
                         }
                     }
-                    Some(_) => d.rest.with_alpha(0.5),
-                    None => d.rest,
+                    Some(_) => c.with_alpha(0.5),
+                    None => c,
                 };
-                if bgc.0 != want {
+                let want = tint(d.rest);
+                // A filled glyph takes its color on the fill, a ring on its border.
+                if d.ring {
+                    let b = BorderColor::all(want);
+                    if *border != b {
+                        *border = b;
+                    }
+                    if bgc.0 != canvas_bg {
+                        bgc.0 = canvas_bg;
+                    }
+                } else if !matches!(d.shape, PortShape::Half)
+                    && !matches!(d.shape, PortShape::Frame | PortShape::Diamond)
+                    && bgc.0 != want
+                {
                     bgc.0 = want;
+                }
+                // The port under the pointer grows 20% (§4.4).
+                let hovered = matches!(&hover, Hover::Port { node, port, input }
+                    if *node == d.node && *port == d.port && *input == d.input);
+                let s = if hovered { 1.2 } else { 1.0 };
+                if tr.scale != Vec2::splat(s) {
+                    tr.scale = Vec2::splat(s);
                 }
             }
             c.sync.highlighted = dragging.is_some();
         }
-        let _ = &editor;
     }
 }

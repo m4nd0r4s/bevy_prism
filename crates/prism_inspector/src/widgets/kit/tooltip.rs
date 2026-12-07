@@ -91,6 +91,9 @@ struct Tree {
 pub struct TooltipState {
     tree: Option<Tree>,
     target: Option<Entity>,
+    /// The content the target had when it became the target: a control whose tooltip changes
+    /// under the pointer (the node canvas's one proxy) is a new target.
+    tip: Option<Tooltip>,
     /// Real time at which the target became the target.
     since: f32,
     shown: bool,
@@ -104,6 +107,7 @@ impl Default for TooltipState {
         Self {
             tree: None,
             target: None,
+            tip: None,
             since: 0.0,
             shown: false,
             last_hidden: f32::NEG_INFINITY,
@@ -442,9 +446,11 @@ pub(super) fn drive(
             state.last_hidden = now;
         }
     };
-    if target != state.target {
+    let tip_now = target.and_then(|t| tips.get(t).ok().cloned());
+    if target != state.target || (target.is_some() && tip_now != state.tip) {
         hide(&mut state, &mut ui);
         state.target = target;
+        state.tip = tip_now;
         state.since = now;
         state.suppressed = None;
     }

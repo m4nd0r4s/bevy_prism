@@ -24,10 +24,14 @@ use bevy::text::EditableText;
 use prism_inspector_core::graph::{
     GraphEditor, GraphPreviews, NodesPanelCommand, PreviewCommand, Source, Target,
 };
+use prism_inspector_core::{InspectorCommand, UndoScope};
 
-use super::geom::{self, Hit};
+use super::geom::{self, Fold, Hit};
+use super::hover::{self, MenuTarget};
+use super::minimap::MinimapMode;
 use super::palette::{Palette, PaletteRequest};
-use super::{Gesture, NodeCanvas, Press};
+use super::{Gesture, Hover, NodeCanvas, Press};
+use crate::theme::PrismTheme;
 use crate::widgets::editing::{command_down, shift_down};
 
 /// The pointer's position in the viewport (logical px): `hit.position` is normalized to the node
@@ -78,6 +82,17 @@ fn alt(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
         .is_some_and(|k| k.pressed(KeyCode::AltLeft) || k.pressed(KeyCode::AltRight))
 }
 
+fn ctrl_or_cmd(keys: &Option<Res<ButtonInput<KeyCode>>>) -> bool {
+    command_down(keys)
+        || keys
+            .as_ref()
+            .is_some_and(|k| k.pressed(KeyCode::ControlLeft) || k.pressed(KeyCode::ControlRight))
+}
+
+fn reduced(theme: &Option<Res<PrismTheme>>) -> bool {
+    theme.as_ref().is_some_and(|t| t.reduce_motion)
+}
+
 pub(super) fn on_press(
     ev: On<PointerPress>,
     mut canvases: Query<&mut NodeCanvas>,
@@ -103,10 +118,35 @@ pub(super) fn on_press(
     c.pointer = view;
     c.dragged = false;
     c.press = None;
+    // A new press stops a glide (and an ease) in its tracks.
+    c.motion.stop();
     if ev.button != PointerButton::Primary {
+        // A right press with Cmd or Ctrl starts the cut stroke when it is dragged.
         c.press = Some(Press {
             view,
             pick: Picked::Empty,
+            extend: ctrl_or_cmd(&keys),
+            was_selected: false,
+        });
+        return;
+    }
+    // The minimap takes the press before the canvas under it: a click recenters the view on that
+    // point, and the press goes on as a drag that carries the viewport rectangle.
+    if let Some(r) = c.minimap_rect()
+        && r.contains(view)
+        && let Some(p) = c.minimap_to_canvas(view)
+    {
+        let center = c.to_canvas(c.size * 0.5);
+        let vis = geom::visible(c.size, c.zoom, c.offset);
+        let grab = if vis.contains(p) {
+            center - p
+        } else {
+            Vec2::ZERO
+        };
+        c.center_on(p + grab);
+        c.press = Some(Press {
+            view,
+            pick: Picked::Minimap(grab),
             extend: false,
             was_selected: false,
         });
@@ -147,6 +187,8 @@ pub(super) fn on_press(
         Picked::Input(..)
         | Picked::Output(..)
         | Picked::Eye(_)
+        | Picked::Collapse(_)
+        | Picked::Minimap(_)
         | Picked::ThumbSize(_)
         | Picked::ThumbShape(_) => {}
     }
@@ -162,11 +204,13 @@ pub(super) fn on_press(
 pub(super) fn on_click(
     ev: On<PointerClick>,
     mut canvases: Query<&mut NodeCanvas>,
-    mut palettes: Query<&mut Palette>,
     mut out: MessageWriter<NodesPanelCommand>,
     editor: Res<GraphEditor>,
     previews: Option<Res<GraphPreviews>>,
     mut preview_out: MessageWriter<PreviewCommand>,
+    scale: Option<Res<UiScale>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut commands: Commands,
 ) {
     if ev.original_event_target() != ev.entity {
         return;
@@ -180,6 +224,81 @@ pub(super) fn on_click(
     let view = view_pos(&c, &ev.hit);
     match ev.button {
         PointerButton::Primary => {
+            // A double click on the empty minimap frames the whole graph.
+            if ev.count >= 2
+                && let Some(r) = c.minimap_rect()
+                && r.contains(view)
+            {
+                c.request_frame_all();
+                c.press = None;
+                return;
+            }
+            // A click (no drag) on the minimap, inside the viewport rectangle: recenters there
+            // (a press outside it did already; inside it, a drag carries the rectangle).
+            if let Some(p) = c.press.clone()
+                && let Picked::Minimap(grab) = p.pick
+                && grab != Vec2::ZERO
+                && let Some(at) = c.minimap_to_canvas(view)
+            {
+                c.center_on(at);
+                c.press = None;
+                return;
+            }
+            // `Alt` + click on a port detaches its wires (one undo step).
+            if alt(&keys)
+                && let Some(p) = c.press.clone()
+            {
+                let wires: Vec<Target> = match &p.pick {
+                    Picked::Input(to) => c
+                        .wire_list
+                        .iter()
+                        .filter(|w| w.to == *to)
+                        .map(|w| w.to.clone())
+                        .collect(),
+                    Picked::Output(from, _) => c
+                        .wire_list
+                        .iter()
+                        .filter(|w| w.from == *from)
+                        .map(|w| w.to.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if !wires.is_empty() {
+                    out.write(NodesPanelCommand::Delete {
+                        nodes: Vec::new(),
+                        wires,
+                    });
+                    c.press = None;
+                    return;
+                }
+            }
+            // The chevron folds the node; with `Alt` it folds the whole selection.
+            if let Some(p) = c.press.clone()
+                && let Picked::Collapse(id) = &p.pick
+            {
+                let next = c.folds.get(id).copied().unwrap_or_default().next();
+                let ids: Vec<String> = if alt(&keys)
+                    && editor
+                        .current()
+                        .is_some_and(|s| s.selection.nodes.contains(id))
+                {
+                    editor
+                        .current()
+                        .map(|s| s.selection.nodes.iter().cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    vec![id.clone()]
+                };
+                for n in ids {
+                    if next == Fold::Full {
+                        c.folds.remove(&n);
+                    } else {
+                        c.folds.insert(n, next);
+                    }
+                }
+                c.press = None;
+                return;
+            }
             // A double click on a wire inserts a `Reroute` there.
             if ev.count >= 2
                 && let Hit::Wire(w) = hit_at(&c, view)
@@ -249,17 +368,44 @@ pub(super) fn on_click(
             }
         }
         PointerButton::Secondary => {
-            if matches!(hit_at(&c, view), Hit::Empty) {
-                let at = c.to_canvas(view);
-                for mut p in &mut palettes {
-                    p.open_at(PaletteRequest {
-                        at,
-                        view,
-                        from: None,
-                        ty: None,
-                    });
+            // A right click opens the context menu of what is under the pointer (§3.5); the
+            // cut stroke (Cmd or Ctrl and a right drag) is not a click.
+            let at = c.to_canvas(view);
+            let target = match hit_at(&c, view) {
+                Hit::Node(n)
+                | Hit::Eye(n)
+                | Hit::Collapse(n)
+                | Hit::ThumbSize(n)
+                | Hit::ThumbShape(n) => MenuTarget::Node(c.boxes[n].id.clone()),
+                Hit::Input(n, i) => MenuTarget::Port {
+                    node: c.boxes[n].id.clone(),
+                    port: c.boxes[n].inputs[i].name.clone(),
+                    input: true,
+                },
+                Hit::Output(n, i) => MenuTarget::Port {
+                    node: c.boxes[n].id.clone(),
+                    port: c.boxes[n].outputs[i].name.clone(),
+                    input: false,
+                },
+                Hit::Wire(w) => MenuTarget::Wire(c.wire_list[w].to.clone(), at),
+                Hit::Empty | Hit::Group(_) | Hit::Comment(_) | Hit::CommentResize(_) => {
+                    MenuTarget::Empty { at, view }
                 }
+            };
+            // A menu acts on what it was opened over: right-clicking an unselected node selects it.
+            if let MenuTarget::Node(n) = &target
+                && !editor
+                    .current()
+                    .is_some_and(|s| s.selection.nodes.contains(n))
+            {
+                out.write(NodesPanelCommand::Select {
+                    nodes: vec![n.clone()],
+                    extend: false,
+                });
             }
+            let viewport = ev.entity;
+            let ui_pos = ev.pointer.position / ui_scale(&scale);
+            commands.queue(move |w: &mut World| hover::open(w, viewport, target, ui_pos));
         }
         PointerButton::Middle => {}
     }
@@ -270,6 +416,7 @@ pub(super) fn on_drag_start(
     mut canvases: Query<&mut NodeCanvas>,
     editor: Res<GraphEditor>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    time: Option<Res<Time<Real>>>,
 ) {
     if ev.original_event_target() != ev.entity {
         return;
@@ -282,8 +429,22 @@ pub(super) fn on_drag_start(
         return;
     };
     let space = keys.as_ref().is_some_and(|k| k.pressed(KeyCode::Space));
+    // The cut stroke: Cmd or Ctrl and a right drag (§4.3).
+    if ev.button == PointerButton::Secondary && press.extend {
+        c.cut = vec![press.view];
+        c.cut_hits.clear();
+        c.gesture = Gesture::Cut;
+        return;
+    }
+    if let Picked::Minimap(grab) = press.pick {
+        c.gesture = Gesture::Minimap { grab };
+        return;
+    }
     if ev.button == PointerButton::Middle || (ev.button == PointerButton::Primary && space) {
         c.gesture = Gesture::Pan;
+        c.motion.stop();
+        let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
+        c.motion.record(now, Vec2::ZERO);
         // The Space that panned is not a tap that opens the palette.
         if space {
             c.space = Some(true);
@@ -359,8 +520,12 @@ pub(super) fn on_drag_start(
             },
             None => Gesture::Idle,
         },
-        // The preview's buttons are clicks, not drags.
-        Picked::Eye(_) | Picked::ThumbSize(_) | Picked::ThumbShape(_) => Gesture::Idle,
+        // The preview's buttons and the chevron are clicks, not drags.
+        Picked::Eye(_)
+        | Picked::Collapse(_)
+        | Picked::Minimap(_)
+        | Picked::ThumbSize(_)
+        | Picked::ThumbShape(_) => Gesture::Idle,
         Picked::Wire(_) | Picked::Empty => Gesture::Marquee {
             from: press.view,
             extend: press.extend,
@@ -385,6 +550,10 @@ pub(crate) enum Picked {
     Node(String),
     /// The eye in a node's title bar.
     Eye(String),
+    /// The collapse chevron in a node's title bar.
+    Collapse(String),
+    /// The minimap, with the offset from the point pressed to the view's center (canvas units).
+    Minimap(Vec2),
     /// The size button of a node's thumbnail.
     ThumbSize(String),
     /// The shape button of a node's thumbnail.
@@ -407,6 +576,7 @@ fn picked(c: &NodeCanvas, hit: &Hit) -> Picked {
         }
         Hit::Node(n) => Picked::Node(c.boxes[*n].id.clone()),
         Hit::Eye(n) => Picked::Eye(c.boxes[*n].id.clone()),
+        Hit::Collapse(n) => Picked::Collapse(c.boxes[*n].id.clone()),
         Hit::ThumbSize(n) => Picked::ThumbSize(c.boxes[*n].id.clone()),
         Hit::ThumbShape(n) => Picked::ThumbShape(c.boxes[*n].id.clone()),
         Hit::Wire(w) => Picked::Wire(c.wire_list[*w].to.clone()),
@@ -417,28 +587,75 @@ fn picked(c: &NodeCanvas, hit: &Hit) -> Picked {
 }
 
 /// Where each moved node goes for a drag of `distance` (view px): the primary's snapped position
-/// leads, the others keep their offset from it.
+/// leads, the others keep their offset from it. With `snap` the moving box is also pulled onto the
+/// edges and centers of the visible nodes within 6 screen px (smart guides, §4.1), which beats the
+/// grid; the guides are returned for drawing.
 fn moved(
     c: &NodeCanvas,
     primary: &str,
     start: &[(String, Vec2)],
     distance: Vec2,
     snap: bool,
-) -> Vec<(String, (f32, f32))> {
-    let _ = c;
+) -> (Vec<(String, (f32, f32))>, Vec<geom::Guide>) {
     let delta = distance / c.zoom;
     let lead = start
         .iter()
         .find(|(id, _)| id == primary)
         .map_or(Vec2::ZERO, |(_, p)| *p);
-    let d = geom::snap_pos(lead + delta, snap) - lead;
-    start
+    let mut d = geom::snap_pos(lead + delta, snap) - lead;
+    let mut guides = Vec::new();
+    if snap && !start.is_empty() {
+        let collapsed = c.collapsed();
+        let mut moving: Option<Rect> = None;
+        for (id, p) in start {
+            if let Some(b) = c.node_box(id) {
+                let r = Rect::from_corners(*p + d, *p + d + b.rect(collapsed).size());
+                moving = Some(moving.map_or(r, |m| m.union(r)));
+            }
+        }
+        if let Some(moving) = moving {
+            let vis = geom::visible(c.size, c.zoom, c.offset);
+            let ids: std::collections::HashSet<&str> =
+                start.iter().map(|(id, _)| id.as_str()).collect();
+            let others = c
+                .boxes
+                .iter()
+                .filter(|b| !ids.contains(b.id.as_str()))
+                .map(|b| b.rect(collapsed))
+                .filter(move |r| !r.intersect(vis).is_empty());
+            let (gd, g) = geom::smart_guides(moving, others, 6.0 / c.zoom);
+            d += gd;
+            guides = g;
+        }
+    }
+    let nodes = start
         .iter()
         .map(|(id, p)| {
             let q = *p + d;
             (id.clone(), (q.x, q.y))
         })
-        .collect()
+        .collect();
+    (nodes, guides)
+}
+
+/// Adds the wires the stroke's segment `a` to `b` (view coordinates) crosses to the ones to cut.
+fn cut_segment(c: &mut NodeCanvas, a: Vec2, b: Vec2) {
+    let (p, q) = (c.to_canvas(a), c.to_canvas(b));
+    let collapsed = c.collapsed();
+    let hits: Vec<Target> = c
+        .wire_list
+        .iter()
+        .filter(|w| {
+            geom::stroke_crosses_wire(
+                p,
+                q,
+                c.boxes[w.from_at.0].output_at(w.from_at.1, collapsed),
+                c.boxes[w.to_at.0].input_at(w.to_at.1, collapsed),
+            )
+        })
+        .map(|w| w.to.clone())
+        .collect();
+    c.cut_hits.extend(hits);
 }
 
 pub(super) fn on_drag(
@@ -446,6 +663,7 @@ pub(super) fn on_drag(
     mut canvases: Query<&mut NodeCanvas>,
     scale: Option<Res<UiScale>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    time: Option<Res<Time<Real>>>,
     mut out: MessageWriter<NodesPanelCommand>,
 ) {
     if ev.original_event_target() != ev.entity {
@@ -462,13 +680,36 @@ pub(super) fn on_drag(
     c.pointer = pointer;
     match c.gesture.clone() {
         Gesture::Idle => {}
-        Gesture::Pan => c.offset += ev.delta / s,
+        Gesture::Pan => {
+            c.offset += ev.delta / s;
+            let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
+            c.motion.record(now, ev.delta / s);
+        }
         Gesture::Move { primary, start } => {
-            let nodes = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
+            let (nodes, guides) = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
+            if c.guides != guides {
+                c.guides = guides;
+            }
             out.write(NodesPanelCommand::Move {
                 nodes,
                 is_final: false,
             });
+        }
+        Gesture::Cut => {
+            // A point every 6 px, at most 64: the stroke is drawn from them and tested against
+            // the wires as it grows.
+            if let Some(last) = c.cut.last().copied()
+                && last.distance(pointer) >= 6.0
+                && c.cut.len() < 64
+            {
+                cut_segment(&mut c, last, pointer);
+                c.cut.push(pointer);
+            }
+        }
+        Gesture::Minimap { grab } => {
+            if let Some(p) = c.minimap_to_canvas(pointer) {
+                c.center_on(p + grab);
+            }
         }
         Gesture::MoveComment { index, start } => {
             let at = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
@@ -527,11 +768,14 @@ pub(super) fn on_drag(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_drag_end(
     ev: On<PointerDragEnd>,
     mut canvases: Query<&mut NodeCanvas>,
     scale: Option<Res<UiScale>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    time: Option<Res<Time<Real>>>,
+    theme: Option<Res<PrismTheme>>,
     mut palettes: Query<&mut Palette>,
     mut out: MessageWriter<NodesPanelCommand>,
 ) {
@@ -549,12 +793,37 @@ pub(super) fn on_drag_end(
     c.pointer = pointer;
     match gesture {
         Gesture::Move { primary, start } => {
-            let nodes = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
+            let (nodes, _) = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
+            c.guides.clear();
             out.write(NodesPanelCommand::Move {
                 nodes,
                 is_final: true,
             });
         }
+        Gesture::Pan => {
+            // Released while moving: carry on for about 140 ms (the OS's own momentum is the only
+            // glide on a trackpad's scroll; this is for the middle button and Space).
+            let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
+            let v = c.motion.release(now);
+            if !reduced(&theme) && v.length() > super::views::MIN_GLIDE {
+                c.motion.velocity = v;
+            }
+        }
+        Gesture::Cut => {
+            // Every wire the stroke crossed goes, as one undo step.
+            if let Some(last) = c.cut.last().copied() {
+                cut_segment(&mut c, last, pointer);
+            }
+            let wires: Vec<Target> = std::mem::take(&mut c.cut_hits).into_iter().collect();
+            c.cut.clear();
+            if !wires.is_empty() {
+                out.write(NodesPanelCommand::Delete {
+                    nodes: Vec::new(),
+                    wires,
+                });
+            }
+        }
+        Gesture::Minimap { .. } => {}
         Gesture::MoveComment { index, start } => {
             let at = geom::snap_pos(start + ev.distance / s / c.zoom, !alt(&keys));
             out.write(NodesPanelCommand::SetComment {
@@ -637,11 +906,16 @@ pub(super) fn on_drag_end(
                 }
             }
         }
-        Gesture::Marquee { .. } | Gesture::Pan | Gesture::Idle => {}
+        Gesture::Marquee { .. } | Gesture::Idle => {}
     }
 }
 
-pub(super) fn on_scroll(mut ev: On<PointerScroll>, mut canvases: Query<&mut NodeCanvas>) {
+pub(super) fn on_scroll(
+    mut ev: On<PointerScroll>,
+    mut canvases: Query<&mut NodeCanvas>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    theme: Option<Res<PrismTheme>>,
+) {
     if ev.original_event_target() != ev.entity {
         return;
     }
@@ -651,24 +925,73 @@ pub(super) fn on_scroll(mut ev: On<PointerScroll>, mut canvases: Query<&mut Node
     // (The palette's list is a child: its own observer takes the wheel, and this one is skipped
     // above because the event started on the list.)
     ev.propagate(false);
+    let view = view_pos(&c, &ev.hit);
+    c.pointer = view;
+    let over_map = c.minimap_rect().is_some_and(|r| r.contains(view));
+    // A wheel zooms (a notch is a step of the eased zoom); a trackpad's two-finger scroll pans and
+    // carries the OS's own momentum (so no second glide on top); with Cmd or Ctrl it zooms; over
+    // the minimap the wheel zooms the canvas around its center.
+    let zoom = ev.unit == MouseScrollUnit::Line || ctrl_or_cmd(&keys) || over_map;
+    if !zoom {
+        c.motion.stop();
+        c.offset += Vec2::new(ev.x, ev.y);
+        return;
+    }
     let step = match ev.unit {
         MouseScrollUnit::Line => ev.y * 0.1,
         MouseScrollUnit::Pixel => ev.y * 0.002,
     };
-    let pivot = view_pos(&c, &ev.hit);
-    c.pointer = pivot;
-    let (z, o) = geom::zoom_about(c.zoom, c.offset, 1.0 + step, pivot, c.max_zoom);
-    c.zoom = z;
-    c.offset = o;
+    let pivot = if over_map { c.size * 0.5 } else { view };
+    if reduced(&theme) {
+        let (z, o) = geom::zoom_about(c.zoom, c.offset, 1.0 + step, pivot, c.max_zoom);
+        c.zoom = z;
+        c.offset = o;
+        return;
+    }
+    // The wheel sets a target zoom (on top of the one it is already easing to) and the view
+    // eases to it in `views::animate_view`.
+    c.motion.velocity = Vec2::ZERO;
+    let base = c.motion.zoom_to.map_or(c.zoom, |(t, _)| t);
+    let target = (base * (1.0 + step)).clamp(geom::MIN_ZOOM, c.max_zoom);
+    c.motion.zoom_to = Some((target, pivot));
 }
 
-pub(super) fn on_move(ev: On<PointerMove>, mut canvases: Query<&mut NodeCanvas>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn on_move(
+    ev: On<PointerMove>,
+    mut canvases: Query<&mut NodeCanvas>,
+    focus: Option<Res<InputFocus>>,
+    controls: Query<(), With<super::controls::NodeControl>>,
+    parents: Query<&ChildOf>,
+) {
     if ev.original_event_target() != ev.entity {
         return;
     }
-    if let Ok(mut c) = canvases.get_mut(ev.entity) {
-        let p = view_pos(&c, &ev.hit);
-        c.pointer = p;
+    let Ok(mut c) = canvases.get_mut(ev.entity) else {
+        return;
+    };
+    let p = view_pos(&c, &ev.hit);
+    c.pointer = p;
+    // The hover is frozen while a gesture is on; over the minimap there is none.
+    if !matches!(c.gesture, Gesture::Idle) || c.press.is_some() {
+        return;
+    }
+    let hover = if c.minimap_rect().is_some_and(|r| r.contains(p)) {
+        Hover::None
+    } else {
+        hover::hover_at(&c, p)
+    };
+    if c.hover != hover {
+        // A node whose control is being typed in keeps its live controls whatever the pointer
+        // does.
+        let editing = focus.as_ref().and_then(|f| f.get()).is_some_and(|e| {
+            controls.contains(e) || parents.iter_ancestors(e).any(|a| controls.contains(a))
+        });
+        let want = hover.node().map(str::to_string);
+        if !editing && c.hot_hover != want {
+            c.hot_hover = want;
+        }
+        c.hover = hover;
     }
 }
 
@@ -683,6 +1006,7 @@ pub(crate) fn pinch(
     }
     for mut c in &mut canvases {
         if c.active {
+            c.motion.stop();
             let (z, o) = geom::zoom_about(c.zoom, c.offset, 1.0 + total, c.pointer, c.max_zoom);
             c.zoom = z;
             c.offset = o;
@@ -690,25 +1014,33 @@ pub(crate) fn pinch(
     }
 }
 
-/// The canvas's keys: `Delete`, `F`, `A`, Cmd + `Z`, Cmd + Shift + `Z`, Cmd + `A`, and Space (a tap
-/// opens the palette; Space held and a drag pans). Not while a text field has the focus or the
-/// palette is open.
+/// The canvas's keys: `Delete`, `F`, `A`, `Home`, `H`, `P`, `N`, `+`, `-`, `0`, the arrows, Cmd + `Z`
+/// (through [`InspectorCommand`]: the same path as every other scope), Cmd + Shift + `Z`, Cmd +
+/// `A`, Ctrl + `M`, and Space or `Tab` (a tap opens the palette; Space held and a drag pans). Not
+/// while a text field has the focus or the palette is open.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn canvas_keys(
     keys_res: Option<Res<ButtonInput<KeyCode>>>,
     editor: Res<GraphEditor>,
     focus: Option<Res<InputFocus>>,
     editable: Query<(), With<EditableText>>,
+    previews: Option<Res<GraphPreviews>>,
+    theme: Option<Res<PrismTheme>>,
     mut canvases: Query<&mut NodeCanvas>,
     mut palettes: Query<&mut Palette>,
     mut out: MessageWriter<NodesPanelCommand>,
+    mut core_out: MessageWriter<InspectorCommand>,
+    mut preview_out: MessageWriter<PreviewCommand>,
 ) {
     let (cmd, shift) = (command_down(&keys_res), shift_down(&keys_res));
     let Some(keys) = keys_res else { return };
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let typing = focus
         .as_ref()
         .and_then(|f| f.get())
         .is_some_and(|e| editable.contains(e));
     let palette_open = palettes.iter().any(|p| p.open);
+    let reduce = theme.as_ref().is_some_and(|t| t.reduce_motion);
     for mut c in &mut canvases {
         if !c.active || typing || palette_open {
             continue;
@@ -716,37 +1048,51 @@ pub(crate) fn canvas_keys(
         if keys.just_pressed(KeyCode::Space) {
             c.space = Some(false);
         }
+        let open_palette = |c: &NodeCanvas, palettes: &mut Query<&mut Palette>| {
+            let view = c.pointer;
+            let at = c.to_canvas(view);
+            for mut p in palettes.iter_mut() {
+                p.open_at(PaletteRequest {
+                    at,
+                    view,
+                    from: None,
+                    ty: None,
+                });
+            }
+        };
         if keys.just_released(KeyCode::Space) {
             let tap = c.space == Some(false);
             c.space = None;
             if tap {
-                let view = c.pointer;
-                let at = c.to_canvas(view);
-                for mut p in &mut palettes {
-                    p.open_at(PaletteRequest {
-                        at,
-                        view,
-                        from: None,
-                        ty: None,
-                    });
-                }
+                open_palette(&c, &mut palettes);
             }
+        }
+        if keys.just_pressed(KeyCode::Tab) && !cmd && !ctrl {
+            open_palette(&c, &mut palettes);
         }
         let Some(session) = editor.current() else {
             continue;
         };
+        // Undo and redo go through `InspectorCommand`, the one path of every scope (the shell's
+        // keys, the History tab, the toasts), prism-az1.71.
+        let scope = UndoScope::Graph(session.path.clone());
         if cmd && keys.just_pressed(KeyCode::KeyZ) {
-            out.write(if shift {
-                NodesPanelCommand::Redo
+            core_out.write(if shift {
+                InspectorCommand::Redo(scope.clone())
             } else {
-                NodesPanelCommand::Undo
+                InspectorCommand::Undo(scope.clone())
             });
         }
         if cmd && keys.just_pressed(KeyCode::KeyY) {
-            out.write(NodesPanelCommand::Redo);
+            core_out.write(InspectorCommand::Redo(scope));
         }
         if cmd && keys.just_pressed(KeyCode::KeyA) {
             out.write(NodesPanelCommand::SelectAll);
+        }
+        // (Before the command keys below: Ctrl counts as the command modifier.)
+        if ctrl && keys.just_pressed(KeyCode::KeyM) {
+            c.minimap.mode = c.minimap.mode.next();
+            continue;
         }
         if cmd {
             // Copy, cut, paste (at the pointer), duplicate, group, save.
@@ -799,6 +1145,39 @@ pub(crate) fn canvas_keys(
                 });
             }
         }
+        // `H` folds the selected nodes one step (to the connected ports, then the title bar, then
+        // open again), by the first one's state.
+        if keys.just_pressed(KeyCode::KeyH) && !session.selection.nodes.is_empty() {
+            let first = session
+                .selection
+                .nodes
+                .iter()
+                .next()
+                .cloned()
+                .unwrap_or_default();
+            let next = c.folds.get(&first).copied().unwrap_or_default().next();
+            for n in session.selection.nodes.iter() {
+                if next == Fold::Full {
+                    c.folds.remove(n);
+                } else {
+                    c.folds.insert(n.clone(), next);
+                }
+            }
+        }
+        // `P` shows or hides the pictures of the selected nodes.
+        if keys.just_pressed(KeyCode::KeyP)
+            && let Some(p) = previews.as_deref()
+        {
+            for id in session.selection.nodes.iter() {
+                if let Some(n) = session.graph.node(id) {
+                    preview_out.write(PreviewCommand::SetNodeVisible {
+                        path: session.path.clone(),
+                        node: id.clone(),
+                        visible: !p.eye(&session.path, &session.graph, n),
+                    });
+                }
+            }
+        }
         let collapsed = false;
         if keys.just_pressed(KeyCode::KeyF) {
             let selected = session.selection.nodes.clone();
@@ -813,13 +1192,57 @@ pub(crate) fn canvas_keys(
             if let Some(r) = r {
                 let (z, o) = geom::frame(r, c.size, 60.0, c.max_zoom);
                 c.set_view(z, o);
+                c.motion.stop();
             }
         }
-        if keys.just_pressed(KeyCode::KeyA)
+        if (keys.just_pressed(KeyCode::KeyA) || keys.just_pressed(KeyCode::Home))
             && let Some(r) = geom::bounds_of(c.boxes.iter(), collapsed)
         {
             let (z, o) = geom::frame(r, c.size, 40.0, c.max_zoom);
             c.set_view(z, o);
+            c.motion.stop();
+        }
+        // `+`, `-` and `0` zoom around the center of the view; the arrows pan 64 px (`Shift`: 256).
+        let center = c.size * 0.5;
+        let zoom_by = |c: &mut NodeCanvas, factor: f32| {
+            let base = c.motion.zoom_to.map_or(c.zoom, |(t, _)| t);
+            let target = (base * factor).clamp(geom::MIN_ZOOM, c.max_zoom);
+            if reduce {
+                let (z, o) =
+                    geom::zoom_about(c.zoom, c.offset, target / c.zoom, center, c.max_zoom);
+                c.zoom = z;
+                c.offset = o;
+            } else {
+                c.motion.zoom_to = Some((target, center));
+            }
+        };
+        if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+            zoom_by(&mut c, 1.25);
+        }
+        if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+            zoom_by(&mut c, 0.8);
+        }
+        if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Numpad0) {
+            let z = c.zoom;
+            zoom_by(&mut c, 1.0 / z);
+        }
+        let step = if shift { 256.0 } else { 64.0 };
+        for (key, dir) in [
+            (KeyCode::ArrowLeft, Vec2::X),
+            (KeyCode::ArrowRight, -Vec2::X),
+            (KeyCode::ArrowUp, Vec2::Y),
+            (KeyCode::ArrowDown, -Vec2::Y),
+        ] {
+            if keys.just_pressed(key) {
+                c.motion.stop();
+                c.offset += dir * step;
+            }
         }
     }
+}
+
+/// `MinimapMode` is used by the canvas's menu and keys.
+#[allow(dead_code)]
+fn _mode(m: MinimapMode) -> MinimapMode {
+    m
 }

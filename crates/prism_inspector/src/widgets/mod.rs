@@ -77,11 +77,15 @@ impl Plugin for InspectorWidgetsPlugin {
         bevy::asset::embedded_asset!(app, "shaders/texture_view_load.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_array.wesl");
         bevy::asset::embedded_asset!(app, "shaders/texture_view_volume.wesl");
-        bevy::asset::embedded_asset!(app, "shaders/wire.wesl");
         bevy::asset::embedded_asset!(app, "shaders/canvas_grid.wesl");
+        bevy::asset::embedded_asset!(app, "shaders/minimap.wesl");
         // The design system: the fonts, the Feathers theme and `PrismTheme` (`InspectorFonts`).
         if !app.is_plugin_added::<crate::theme::PrismThemePlugin>() {
             app.add_plugins(crate::theme::PrismThemePlugin::default());
+        }
+        // The canvas's wires draw with the flow wire shader (U6, prism-az1.24).
+        if !app.is_plugin_added::<flow_wire::FlowWirePlugin>() {
+            app.add_plugins(flow_wire::FlowWirePlugin);
         }
         if !app.is_plugin_added::<kit::KitPlugin>() {
             app.add_plugins(kit::KitPlugin);
@@ -97,6 +101,7 @@ impl Plugin for InspectorWidgetsPlugin {
                 UiMaterialPlugin::<TextureViewVolumeMaterial>::default(),
                 UiMaterialPlugin::<WireMaterial>::default(),
                 UiMaterialPlugin::<GridMaterial>::default(),
+                UiMaterialPlugin::<node_canvas::MinimapMaterial>::default(),
             ))
             .add_systems(
                 PostUpdate,

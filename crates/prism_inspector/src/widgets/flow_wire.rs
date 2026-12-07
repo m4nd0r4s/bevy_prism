@@ -1,6 +1,7 @@
 //! A wire shader that reads `GlobalsUniform` time for flow, with dashes along the Bezier
 //! (spike (e) of U0, `docs/spikes/ux.md`; the shader is `shaders/flow_wire.wesl`). The canvas adopts
-//! it in U6 (prism-az1.24): until then it is the material and its test.
+//! it in U6 (prism-az1.24): the canvas's `WireMaterial` has the same uniform and the same shader,
+//! and this module is the material and the test of the shader on its own.
 
 use bevy::asset::embedded_asset;
 use bevy::prelude::*;
@@ -56,9 +57,9 @@ pub fn spawn_flow_wire(
     color: Color,
     animate: bool,
 ) -> Entity {
-    // The tangent of `geom::wire_tangent` (half the gap, at least 60), and the curve's own
-    // bounding box (a backward wire loops outside its two ends).
-    let k = (0.5 * (to.x - from.x)).max(60.0).clamp(48.0, 220.0);
+    // The tangent of `geom::wire_tangent` (§4.3), and the curve's own bounding box (a backward
+    // wire loops outside its two ends).
+    let k = super::node_canvas::geom::wire_tangent(from, to);
     let at = |t: f32| {
         let (p1, p2) = (from + Vec2::new(k, 0.0), to - Vec2::new(k, 0.0));
         let u = 1.0 - t;

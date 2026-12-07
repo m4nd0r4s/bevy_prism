@@ -50,6 +50,11 @@ pub use keys::{CopyValue, KitField, PasteValue};
 pub use menu::{
     ContextMenu, MenuChosen, MenuEntry, MenuItem, MenuOrigin, MenuSpec, close_all, open_menu,
 };
+
+/// Whether any context menu or dropdown is open.
+pub fn menu_is_open(world: &World) -> bool {
+    menu::is_open_in(world)
+}
 pub use notes::{NotesChanged, NotesField, spawn_notes_field};
 pub use number::{NumberField, NumberSpec, spawn_number_field};
 pub use row::{

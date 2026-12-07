@@ -257,6 +257,12 @@ pub enum NodesPanelCommand {
     Undo,
     /// Redo one step.
     Redo,
+    /// Goes to a step of the history in one command (one compile): `applied` steps stay applied
+    /// (the History tab's jump, prism-az1.71).
+    UndoTo {
+        /// How many steps are applied afterwards.
+        applied: usize,
+    },
     /// Selects nodes; with `extend` they are toggled in the selection instead of replacing it.
     Select {
         /// The nodes.
@@ -683,6 +689,11 @@ impl Session {
     /// Undo and redo steps available.
     pub fn depth(&self) -> (usize, usize) {
         self.history.depth()
+    }
+
+    /// How many steps were ever recorded: unlike the depth it moves at the 100-step limit too.
+    pub fn steps_recorded(&self) -> u64 {
+        self.history.recorded()
     }
 
     /// The labels of the history, oldest first, and how many steps are applied.
@@ -1536,6 +1547,29 @@ impl GraphEditor {
                     }
                     None => Outcome::Rejected("nothing to undo".into()),
                 }
+            }
+            C::UndoTo { applied } => {
+                let (labels, now) = s.history_labels();
+                let want = applied.min(labels.len());
+                if want == now {
+                    return Outcome::Done;
+                }
+                for _ in 0..want.abs_diff(now) {
+                    let cur = s.graph.clone();
+                    let step = if want < now {
+                        s.history.undo(&cur)
+                    } else {
+                        s.history.redo(&cur)
+                    };
+                    match step {
+                        Some(g) => s.graph = g,
+                        None => break,
+                    }
+                }
+                s.revision += 1;
+                s.prune_selection();
+                s.recompile(env);
+                Outcome::Done
             }
             C::Redo => {
                 let cur = s.graph.clone();

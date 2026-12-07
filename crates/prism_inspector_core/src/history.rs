@@ -20,6 +20,9 @@ pub struct History<T> {
     /// A gesture is in progress (a change with `is_final == false` was recorded and its final one
     /// has not come yet): further changes belong to the same step.
     editing: bool,
+    /// How many steps were ever recorded: it grows with every new step, also at the limit, where
+    /// the depth stops moving (a toast that follows the history watches this one, prism-az1.71).
+    recorded: u64,
 }
 
 impl<T> Default for History<T> {
@@ -30,6 +33,7 @@ impl<T> Default for History<T> {
             undo_labels: Vec::new(),
             redo_labels: Vec::new(),
             editing: false,
+            recorded: 0,
         }
     }
 }
@@ -46,6 +50,7 @@ impl<T: Clone + PartialEq> History<T> {
     /// is the step's).
     pub fn record_labeled(&mut self, old: &T, new: &T, is_final: bool, label: &str) {
         if !self.editing && old != new {
+            self.recorded += 1;
             self.undo.push(old.clone());
             self.undo_labels.push(label.to_string());
             if self.undo.len() > HISTORY_LIMIT {
@@ -105,6 +110,11 @@ impl<T: Clone + PartialEq> History<T> {
         self.undo_labels.clear();
         self.redo_labels.clear();
         self.editing = false;
+    }
+
+    /// How many steps were ever recorded (see the field).
+    pub fn recorded(&self) -> u64 {
+        self.recorded
     }
 
     /// Steps back and forward.

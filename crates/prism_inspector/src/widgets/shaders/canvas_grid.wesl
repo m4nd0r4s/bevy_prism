@@ -1,5 +1,7 @@
-// prism_inspector: the dot grid behind the node canvas. The view (`screen = zoom * p + offset`) comes
-// in a uniform, so panning and zooming move the dots without touching the tree.
+// prism_inspector: the dot grid behind the node canvas (§4.1). The view (`screen = zoom * p + offset`)
+// comes in a uniform, so panning and zooming move the dots without touching the tree: a dot every
+// `spacing` canvas units and a stronger, larger one at every fifth. The small dots fade out when
+// they get too close together (below zoom 0.4); the strong ones stay.
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
 struct Grid {
@@ -9,25 +11,33 @@ struct Grid {
     size: vec4<f32>,
     background: vec4<f32>,
     dot: vec4<f32>,
+    major: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> grid: Grid;
+
+// Coverage of a round dot of `radius` px at distance `d` px (one pixel of anti-aliasing).
+fn dot_cover(d: f32, radius: f32) -> f32 {
+    return clamp(radius + 0.5 - d, 0.0, 1.0);
+}
 
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let screen = in.uv * grid.size.xy;
     let p = (screen - grid.view.xy) / grid.view.z;
     let s = grid.view.w;
+    let z = grid.view.z;
     // Distance to the nearest grid point, in screen px.
-    let q = (p / s - round(p / s)) * s * grid.view.z;
+    let q = (p / s - round(p / s)) * s * z;
     let d = length(q);
-    // Major points every 8 cells.
-    let m = (p / (s * 8.0) - round(p / (s * 8.0))) * s * 8.0 * grid.view.z;
+    // The strong dot: every fifth point.
+    let m = (p / (s * 5.0) - round(p / (s * 5.0))) * s * 5.0 * z;
     let dm = length(m);
-    // Fade the small dots out when they get too close together.
-    let fade = clamp((s * grid.view.z - 6.0) / 6.0, 0.0, 1.0);
-    let small = (1.0 - smoothstep(0.6, 1.4, d)) * fade;
-    let big = 1.0 - smoothstep(1.0, 2.0, dm);
-    let a = max(small * 0.55, big);
-    return mix(grid.background, grid.dot, a * grid.dot.a);
+    // Fade the small dots out when they get close (a cell under 9.6 px is noise).
+    let fade = clamp((s * z - 8.0) / 8.0, 0.0, 1.0);
+    let small = dot_cover(d, 1.2 * max(z, 0.8)) * fade;
+    let big = dot_cover(dm, 1.7 * max(z, 0.8));
+    var c = mix(grid.background, grid.dot, small * grid.dot.a);
+    c = mix(c, grid.major, big * grid.major.a);
+    return c;
 }

@@ -16,6 +16,7 @@ use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, 
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
 use prism_gpu::TextureFormat;
+use prism_inspector::widgets::node_canvas::{Gesture, MinimapMode};
 use prism_inspector::widgets::*;
 use prism_inspector_core::InspectorCorePlugin;
 use prism_inspector_core::graph::{GraphEditor, NodesPanelCommand as C, Target};
@@ -57,7 +58,12 @@ fn rig(name: &str) -> Option<Rig> {
             prism_asset::PgraphPlugin::default(),
         ))
         .insert_resource(UiTheme(create_dark_theme()))
-        .insert_resource(UiScale(UI_SCALE));
+        .insert_resource(UiScale(UI_SCALE))
+        // 16 ms per frame whatever the machine does: the glide of a pan and the ease of the wheel
+        // count time.
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(16),
+        ));
     // A render target at scale factor 2: 2 * 1.5 = 3 physical px per logical UI px.
     let (w, h) = (
         (VIEW.x * SCALE_FACTOR * UI_SCALE) as u32,
@@ -273,7 +279,12 @@ fn a_real_drag_moves_a_node_by_the_distance_in_canvas_units_and_wires_connect() 
         return;
     };
     // Drag `c` by (64, 32) UI px at zoom 1: 64 x 32 canvas units on the 8-unit grid, whatever
-    // the scale factor and the UI scale.
+    // the scale factor and the UI scale. (`Alt` suspends the grid and the smart guides: this
+    // checks the distance, not where the node lands.)
+    r.gpu
+        .world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::AltLeft);
     let before = r.graph().node("c").unwrap().at;
     let from = r.canvas().title_view("c").unwrap();
     r.drag(from, from + Vec2::new(64.0, 32.0));
@@ -317,7 +328,8 @@ fn a_real_wheel_zooms_around_the_pointer() {
     let Some(mut r) = rig("pointer_wheel") else {
         return;
     };
-    let pivot = Vec2::new(400.0, 300.0);
+    // (On empty canvas: over a live control the wheel belongs to the control.)
+    let pivot = Vec2::new(620.0, 120.0);
     let canvas_point = r.canvas().to_canvas(pivot);
     r.moved(pivot);
     r.input(
@@ -337,4 +349,213 @@ fn a_real_wheel_zooms_around_the_pointer() {
         (still - pivot).length() < 1.0,
         "the canvas point under the pointer stays under it: {still:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session U6: the cut stroke, the minimap and the pan's glide, through real `PointerInput` at
+// scale factor 2 with a `UiScale` of 1.5 (prism-az1.8)
+// ---------------------------------------------------------------------------------------------
+
+impl Rig {
+    fn button(&mut self, v: Vec2, button: PointerButton, press: bool) {
+        self.input(
+            v,
+            if press {
+                PointerAction::Press(button)
+            } else {
+                PointerAction::Release(button)
+            },
+        );
+        self.frames();
+    }
+
+    /// A drag with `button` from `from` to `to`, in six moves; `release` ends it.
+    fn drag_with(&mut self, from: Vec2, to: Vec2, button: PointerButton, release: bool) {
+        self.moved(from);
+        self.button(from, button, true);
+        for k in 1..=6 {
+            self.moved(from + (to - from) * (k as f32 / 6.0));
+        }
+        if release {
+            self.button(to, button, false);
+        }
+    }
+
+    fn hold(&mut self, code: KeyCode) {
+        self.gpu
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(code);
+    }
+
+    fn let_go(&mut self, code: KeyCode) {
+        self.gpu
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(code);
+    }
+
+    fn connect(&mut self, from: (&str, &str), to: (&str, &str)) {
+        self.gpu.world_mut().write_message(C::Connect {
+            from: prism_inspector_core::graph::Source::new(from.0, from.1),
+            to: Target::new(to.0, to.1),
+        });
+        self.gpu.update_n(3);
+    }
+}
+
+#[test]
+fn a_real_cut_stroke_deletes_the_wires_it_crosses_at_scale_factor_two() {
+    let Some(mut r) = rig("pointer_cut") else {
+        return;
+    };
+    r.connect(("a", "out"), ("b", "a"));
+    r.connect(("a", "out"), ("c", "a"));
+    assert_eq!(r.canvas().wire_list.len(), 2);
+    // A right drag with no modifier is not a cut.
+    r.drag_with(
+        Vec2::new(280.0, 20.0),
+        Vec2::new(280.0, 340.0),
+        PointerButton::Secondary,
+        true,
+    );
+    assert_eq!(r.canvas().wire_list.len(), 2, "no modifier, no cut");
+    // With Ctrl: the stroke is on screen while the button is down, the wires are marked, and
+    // they go at the release.
+    r.hold(KeyCode::ControlLeft);
+    r.drag_with(
+        Vec2::new(280.0, 20.0),
+        Vec2::new(280.0, 340.0),
+        PointerButton::Secondary,
+        false,
+    );
+    assert!(
+        matches!(r.canvas().gesture, Gesture::Cut),
+        "{:?}",
+        r.canvas().gesture
+    );
+    assert_eq!(r.canvas().cut_hits.len(), 2);
+    let bars = {
+        let w = r.gpu.world_mut();
+        w.query::<&Name>()
+            .iter(w)
+            .filter(|n| n.as_str() == "cut stroke")
+            .count()
+    };
+    assert!(bars >= 6, "a segment for every move of the pointer: {bars}");
+    r.button(Vec2::new(280.0, 340.0), PointerButton::Secondary, false);
+    r.let_go(KeyCode::ControlLeft);
+    assert!(r.canvas().wire_list.is_empty(), "both wires are cut");
+    assert_eq!(
+        r.gpu
+            .world()
+            .resource::<GraphEditor>()
+            .current()
+            .unwrap()
+            .history_labels()
+            .0
+            .iter()
+            .filter(|l| l.starts_with("Delete"))
+            .count(),
+        1,
+        "one undo step"
+    );
+}
+
+#[test]
+fn a_real_pointer_clicks_and_drags_the_minimap_at_scale_factor_two() {
+    let Some(mut r) = rig("pointer_minimap") else {
+        return;
+    };
+    r.canvas_mut().minimap.mode = MinimapMode::Always;
+    r.frames();
+    r.frames();
+    let rect = r.canvas().minimap_rect().expect("the minimap shows");
+    // Its panel is 200 by 128 UI px at the corner, at any scale.
+    assert!(
+        (rect.size() - Vec2::new(200.0, 128.0)).length() < 0.5,
+        "{rect:?}"
+    );
+    assert!(
+        (rect.max - (VIEW - Vec2::splat(14.0))).length() < 1.5,
+        "{rect:?} in {VIEW}"
+    );
+    // A click recenters the view on the point it stands for.
+    let click = rect.min + Vec2::new(150.0, 40.0);
+    let want = r.canvas().minimap_to_canvas(click).unwrap();
+    r.click(click);
+    let center = r.canvas().to_canvas(r.canvas().size * 0.5);
+    assert!((center - want).length() < 1.5, "{center} vs {want}");
+    // Dragging the viewport rectangle carries the view with the pointer: the rectangle is under
+    // the pointer, the pointer moves 30 px right in the panel, the view moves right by the same
+    // distance in canvas units.
+    let before = r.canvas().to_canvas(r.canvas().size * 0.5);
+    let start = rect.min + Vec2::new(100.0, 64.0);
+    r.drag(start, start + Vec2::new(30.0, 0.0));
+    let after = r.canvas().to_canvas(r.canvas().size * 0.5);
+    let scale = r.canvas().minimap.map.unwrap().scale;
+    assert!(
+        ((after.x - before.x) - 30.0 / scale).abs() < 4.0 / scale,
+        "{before} -> {after} at {scale}"
+    );
+    // The press on the minimap did not select or clear anything on the canvas under it.
+    assert!(
+        r.gpu
+            .world()
+            .resource::<GraphEditor>()
+            .current()
+            .unwrap()
+            .selection
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_real_middle_drag_released_while_moving_glides_and_a_slow_release_does_not() {
+    let Some(mut r) = rig("pointer_glide") else {
+        return;
+    };
+    let before = r.canvas().offset;
+    // Six moves of 20 px, two 16 ms frames each: about 600 px/s, released while moving.
+    r.drag_with(
+        Vec2::new(300.0, 500.0),
+        Vec2::new(420.0, 500.0),
+        PointerButton::Middle,
+        true,
+    );
+    let dragged = r.canvas().offset - before;
+    assert!(
+        (dragged.x - 120.0).abs() < 60.0 && dragged.x >= 119.0,
+        "{dragged}"
+    );
+    let v = r.canvas().motion.velocity;
+    assert!(v.x > 200.0 && v.y.abs() < 1.0, "velocity {v}");
+    let at_release = r.canvas().offset;
+    for _ in 0..60 {
+        r.gpu.update_n(1);
+    }
+    let glided = r.canvas().offset.x - at_release.x;
+    assert!(
+        glided > 30.0 && glided < 400.0,
+        "it glided {glided} px and stopped"
+    );
+    assert!(!r.canvas().motion.active());
+    // Held still for a while before the release: no glide.
+    let before = r.canvas().offset;
+    r.drag_with(
+        Vec2::new(300.0, 500.0),
+        Vec2::new(420.0, 500.0),
+        PointerButton::Middle,
+        false,
+    );
+    for _ in 0..12 {
+        r.gpu.update_n(1);
+    }
+    r.button(Vec2::new(420.0, 500.0), PointerButton::Middle, false);
+    assert_eq!(
+        r.canvas().motion.velocity,
+        Vec2::ZERO,
+        "stopped before the release"
+    );
+    let _ = before;
 }

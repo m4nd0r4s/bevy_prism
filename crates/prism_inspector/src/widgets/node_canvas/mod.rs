@@ -17,25 +17,38 @@
 //!
 //! | Gesture | Effect |
 //! |---|---|
-//! | middle drag, or Space + drag | pan |
-//! | wheel or pinch | zoom around the pointer |
+//! | middle drag, or Space + drag | pan; released while moving it glides for about 140 ms |
+//! | wheel | zoom around the pointer, eased (about 70 ms); a trackpad's scroll pans (with Cmd or Ctrl it zooms), pinch zooms |
+//! | `+`, `-`, `0`, the arrow keys | zoom around the center, reset the zoom, pan 64 px (`Shift`: 256) |
 //! | drag from an output | a ghost wire; drop on a port to connect, on empty canvas to open the palette filtered by type |
 //! | drag from a connected input | picks the wire up: drop on another input to move it, on empty canvas to delete it |
+//! | `Alt` + click a port | detaches its wires |
+//! | `Cmd` or `Ctrl` + right drag | the cut stroke: every wire it crosses is deleted, one undo step |
 //! | click, Shift or Cmd + click | select, extend the selection; a click on a wire selects the wire |
-//! | drag a node | move the selection (8-unit snap, `Alt` turns it off) |
+//! | drag a node | move the selection (8-unit snap, smart guides within 6 px, `Alt` turns both off) |
+//! | the chevron, `H` | fold a node to its connected ports, then to its title bar, then open |
 //! | drag on empty canvas | marquee |
 //! | Space (a tap) or right click on empty canvas | the palette |
-//! | `Delete`, `F`, `A` | delete the selection, frame the selection, frame all |
-//! | Cmd + `Z`, Cmd + Shift + `Z` | undo, redo |
+//! | right click on a node, a port or a wire | a context menu |
+//! | `Delete`, `F`, `A`, `Home` | delete the selection, frame the selection, frame all |
+//! | `Ctrl` + `M` | the minimap: by itself when the graph does not fit, always, never |
+//! | Cmd + `Z`, Cmd + Shift + `Z` | undo, redo (through `InspectorCommand`, the same path as every other scope) |
 //!
 //! G6 puts the node's controls inside the box (each input row has a slot for them: [`PortRow`]),
-//! the Problems and Code views read the same model, and G7 draws previews in the box's body.
+//! the Problems and Code views read the same model, and G7 draws previews in the box's body. U6
+//! (session `docs/ux-overhaul-proposal.md` §8, prism-az1.8) restyles all of it to the node editor
+//! mockup, moves the geometry to 200 px nodes with 28 px title bars, and builds the canvas to cost
+//! at most 30 entities per node: see [`node`].
 
 pub mod controls;
 pub mod geom;
 mod gesture;
+pub mod hover;
+pub mod minimap;
+pub mod node;
 pub mod palette;
 mod sync;
+pub mod views;
 mod wire;
 
 use std::collections::{BTreeSet, HashMap};
@@ -44,10 +57,13 @@ use bevy::prelude::*;
 use prism_inspector_core::graph::{Source, Target};
 use prism_nodes::Ty;
 
-use self::geom::NodeBox;
+use self::geom::{Fold, NodeBox};
+pub use self::minimap::{MinimapMaterial, MinimapMode};
+pub use self::node::{ChevronIcon, EyeIcon, NodeBadge, PortShape, ThumbPicture, ThumbSkeleton};
 pub use self::palette::{Palette, PaletteRequest};
-pub use self::sync::{EyeIcon, NodeBadge, ThumbPicture};
-pub use self::wire::{GridMaterial, WireMaterial};
+pub use self::views::CanvasViews;
+use self::views::Motion;
+pub use self::wire::{GridMaterial, WireLook, WireMaterial};
 use super::style::InspectorFonts;
 use crate::theme::{PrismTheme, token};
 
@@ -91,6 +107,14 @@ pub enum Gesture {
         /// Its size when the drag began.
         start: Vec2,
     },
+    /// The cut stroke: `Cmd` or `Ctrl` and a right drag (the points are in [`NodeCanvas::cut`]).
+    Cut,
+    /// Dragging the minimap's viewport rectangle: the canvas point under the pointer, relative to
+    /// the center of the view, when it was grabbed.
+    Minimap {
+        /// What to add to the point under the pointer to get the view's center (canvas units).
+        grab: Vec2,
+    },
     /// A ghost wire from an output.
     Wire {
         /// Where the wire starts.
@@ -102,6 +126,55 @@ pub enum Gesture {
         /// The pointer, in canvas units.
         end: Vec2,
     },
+}
+
+/// What the pointer is over (computed from the layout on every move: no entity has an observer).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Hover {
+    /// Nothing.
+    #[default]
+    None,
+    /// A node's body or title.
+    Node(String),
+    /// A port.
+    Port {
+        /// The node.
+        node: String,
+        /// The port.
+        port: String,
+        /// An input (`false`: an output).
+        input: bool,
+    },
+    /// A wire, by the input it ends at.
+    Wire(Target),
+    /// The eye of a node.
+    Eye(String),
+    /// The collapse chevron of a node.
+    Collapse(String),
+    /// A node's preview slot.
+    Thumb(String),
+}
+
+impl Hover {
+    /// The node the pointer is on (its body, a port, a button), if any.
+    pub fn node(&self) -> Option<&str> {
+        match self {
+            Hover::Node(n)
+            | Hover::Eye(n)
+            | Hover::Collapse(n)
+            | Hover::Thumb(n)
+            | Hover::Port { node: n, .. } => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The wire the pointer is on, if any.
+    pub fn wire(&self) -> Option<&Target> {
+        match self {
+            Hover::Wire(t) => Some(t),
+            _ => None,
+        }
+    }
 }
 
 /// What a press landed on, kept until the pointer is released.
@@ -152,12 +225,31 @@ pub struct NodeCanvas {
     pub groups: Vec<GroupFrame>,
     /// The sticky notes' rectangles, by the graph's index (canvas units).
     pub comments: Vec<Rect>,
+    /// What the pointer is over.
+    pub hover: Hover,
+    /// The node the pointer is on while nothing is pressed: its inline values are live controls.
+    pub hot_hover: Option<String>,
+    /// The nodes the author folded (the chevron and `H`), by id. View state: never saved in the
+    /// graph.
+    pub folds: HashMap<String, Fold>,
+    /// What moves the view by itself: the eased zoom and the glide of a released pan.
+    pub motion: Motion,
+    /// The minimap.
+    pub minimap: minimap::MinimapState,
+    /// The smart guides of the node being dragged.
+    pub guides: Vec<geom::Guide>,
+    /// The cut stroke's points (view coordinates).
+    pub cut: Vec<Vec2>,
+    /// The wires the stroke has crossed (the ones that go when it is released).
+    pub cut_hits: BTreeSet<Target>,
+    /// "Show data flow": every wire flows, not only the animated ones (§4.3).
+    pub flow_all: bool,
     pub(crate) press: Option<Press>,
     pub(crate) dragged: bool,
     pub(crate) space: Option<bool>,
     pub(crate) sync: sync::SyncState,
-    /// The views of the graphs that were shown, by path.
-    pub(crate) views: HashMap<String, (f32, Vec2)>,
+    /// What a context menu was opened over (read when an entry is chosen).
+    pub(crate) menu_target: Option<hover::MenuTarget>,
 }
 
 /// A group's frame as the canvas draws it.
@@ -189,6 +281,31 @@ pub struct WireInfo {
 }
 
 impl NodeCanvas {
+    /// How many node boxes exist as entities now (the ones the view reaches, §7.1).
+    pub fn spawned_nodes(&self) -> usize {
+        self.sync.spawned_nodes()
+    }
+
+    /// How many times the minimap's rectangles were written (a pan never writes them).
+    pub fn minimap_writes(&self) -> u64 {
+        self.sync.minimap.writes
+    }
+
+    /// How many rectangles the minimap's buffer holds.
+    pub fn minimap_rects(&self) -> usize {
+        self.sync.minimap.rects
+    }
+
+    /// The color token of a node's category (the header, the minimap).
+    pub fn category_of(&self, id: &str) -> Option<&bevy::feathers::theme::ThemeToken> {
+        self.sync.category_of(id)
+    }
+
+    /// How many wires flow now (animated wires, at most [`sync::MAX_FLOWING`]).
+    pub fn flowing_wires(&self) -> usize {
+        self.sync.flowing
+    }
+
     /// The collapsed look at this zoom.
     pub fn collapsed(&self) -> bool {
         geom::collapsed(self.zoom)
@@ -263,7 +380,7 @@ pub struct NodeCanvasIds {
     pub palette: Entity,
 }
 
-/// A port of a node: its dot (a child of the node's box).
+/// A port of a node: its glyph (a child of the node's box).
 #[derive(Component, Clone, Debug)]
 pub struct PortDot {
     /// The node.
@@ -274,6 +391,10 @@ pub struct PortDot {
     pub input: bool,
     /// The color it has at rest.
     pub rest: Color,
+    /// Its shape, by type (§4.2).
+    pub shape: PortShape,
+    /// It is a ring: its color is on its border, not its fill.
+    pub ring: bool,
 }
 
 /// The row of an input port inside a node box: the slot G6 puts the node's controls in (a number
@@ -292,10 +413,6 @@ pub struct NodeView {
     /// The node's id.
     pub id: String,
 }
-
-/// The part of a node box that collapses: everything under the title bar.
-#[derive(Component)]
-pub struct NodeBody;
 
 /// A wire (the `UiMaterial` node of one connection).
 #[derive(Component, Clone, Debug)]
@@ -401,11 +518,20 @@ pub fn spawn_node_canvas(
         wire_list: Vec::new(),
         groups: Vec::new(),
         comments: Vec::new(),
+        hover: Hover::None,
+        hot_hover: None,
+        folds: HashMap::new(),
+        motion: Motion::default(),
+        minimap: minimap::MinimapState::default(),
+        guides: Vec::new(),
+        cut: Vec::new(),
+        cut_hits: BTreeSet::new(),
+        flow_all: false,
         press: None,
         dragged: false,
         space: None,
         sync: sync::SyncState::default(),
-        views: HashMap::new(),
+        menu_target: None,
     });
     NodeCanvasIds {
         viewport,
@@ -421,14 +547,18 @@ pub(crate) fn build(app: &mut App) {
     // plugin): an empty editor, and the command message it sends.
     app.init_resource::<prism_inspector_core::graph::GraphEditor>()
         .init_resource::<prism_inspector_core::graph::GraphPreviews>()
+        .init_resource::<views::CanvasViews>()
         .add_message::<prism_inspector_core::graph::NodesPanelCommand>()
         .add_message::<prism_inspector_core::graph::PreviewCommand>()
+        .add_message::<prism_inspector_core::InspectorCommand>()
         .add_systems(
             PostUpdate,
             (
                 sync::sync_canvas,
                 sync::report_previews,
                 sync::sync_overlays,
+                minimap::sync_minimap,
+                hover::sync_tooltip,
                 palette::sync_palette,
                 controls::sync_controls,
             )
@@ -437,8 +567,15 @@ pub(crate) fn build(app: &mut App) {
         )
         .add_systems(
             Update,
-            (gesture::canvas_keys, gesture::pinch, palette::palette_keys).chain(),
-        );
+            (
+                gesture::canvas_keys,
+                gesture::pinch,
+                palette::palette_keys,
+                views::animate_view.run_if(views::moving),
+            )
+                .chain(),
+        )
+        .add_observer(hover::on_menu_chosen);
 }
 
 /// The color the canvas draws a type's wires and ports with (`port.*` tokens).

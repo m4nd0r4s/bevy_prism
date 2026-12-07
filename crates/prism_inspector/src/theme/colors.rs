@@ -170,8 +170,16 @@ colors! {
     NODE_BADGE_TEXT = "node.badge.text", "#14111f";
     /// A button laid over a thumbnail (size, shape).
     NODE_BUTTON_BG = "node.button.bg", "#0f1115b8";
-    /// The dots of the canvas grid.
-    CANVAS_DOT = "canvas.dot", "#4a526699";
+    /// The dots of the canvas grid (every 24 canvas units).
+    CANVAS_DOT = "canvas.dot", "#2a2f38";
+    /// The stronger dots of the canvas grid (every fifth).
+    CANVAS_DOT_MAJOR = "canvas.dot.major", "#3a404b";
+    /// A wire the stroke of the cut gesture would delete, and the stroke itself.
+    WIRE_CUT = "wire.cut", "#f87171";
+    /// The minimap's panel.
+    MINIMAP_BG = "minimap.bg", "#2a2f3ad1";
+    /// The minimap's viewport rectangle (the area the canvas shows).
+    MINIMAP_VIEW = "minimap.view", "#a78bfa";
     /// The marquee's fill.
     MARQUEE_FILL = "marquee.fill", "#a78bfa1f";
     /// The marquee's border.

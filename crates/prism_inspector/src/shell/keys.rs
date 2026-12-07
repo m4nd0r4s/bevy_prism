@@ -45,6 +45,7 @@ pub(crate) fn shell_keys(
     editables: Query<(), With<EditableText>>,
     editors: Query<(), Or<(With<CurveEditor>, With<GradientEditor>)>>,
     parents: Query<&ChildOf>,
+    nodes_ui: Option<Res<crate::panels::nodes::NodesUi>>,
     mut out: MessageWriter<InspectorUiCommand>,
 ) {
     let Some(keys) = keys else { return };
@@ -85,8 +86,10 @@ pub(crate) fn shell_keys(
         }
     }
     // Undo and redo in the scope of the page. Not while a text is being edited or a curve or a
-    // gradient has the focus (they undo their own edits), and not on the node canvas (it answers
-    // `Cmd+Z` itself, for the graph).
+    // gradient has the focus (they undo their own edits), and not while the node canvas is open:
+    // it answers `Cmd+Z` itself with the same `InspectorCommand::Undo(UndoScope::Graph(..))` this
+    // sends (prism-az1.71), because its own keys (copy, paste, delete) are there too.
+    let canvas_open = nodes_ui.is_some_and(|n| n.canvas_open);
     let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     if (cmd || ctrl) && keys.just_pressed(KeyCode::KeyZ) {
         let focused = focus.as_ref().and_then(|f| f.get());
@@ -96,7 +99,10 @@ pub(crate) fn shell_keys(
         });
         if alt {
             out.write(InspectorUiCommand::Drawer(Some(super::DrawerTab::History)));
-        } else if !in_text && !in_editor && ui.panel != crate::panels::Panel::Nodes {
+        } else if !in_text
+            && !in_editor
+            && !(ui.panel == crate::panels::Panel::Nodes && canvas_open)
+        {
             out.write(if shift {
                 InspectorUiCommand::Redo
             } else {

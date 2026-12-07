@@ -141,10 +141,14 @@ pub(crate) fn step_toasts(
     stack: Res<UndoStack>,
     editor: Res<GraphEditor>,
     mut fx: ResMut<ToastEffects>,
-    mut seen: Local<Option<(u64, Option<(String, usize)>)>>,
+    mut seen: Local<Option<(u64, Option<(String, u64)>)>>,
     mut commands: Commands,
 ) {
-    let graph = editor.current().map(|s| (s.path.clone(), s.depth().0));
+    // The graph's steps ever recorded, not its depth: the depth does not move at the 100-step
+    // limit and the toast of a delete there would be missed (prism-az1.71).
+    let graph = editor
+        .current()
+        .map(|s| (s.path.clone(), s.steps_recorded()));
     let Some((recorded, was)) = seen.clone() else {
         *seen = Some((stack.recorded, graph));
         return;

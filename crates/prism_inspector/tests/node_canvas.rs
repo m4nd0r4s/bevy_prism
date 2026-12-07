@@ -22,7 +22,7 @@ use bevy::picking::events::{
 use bevy::picking::pointer::{Location, PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use prism_inspector::widgets::node_canvas::{NodeBody, WireView, geom};
+use prism_inspector::widgets::node_canvas::{PortDot, WireView, geom};
 use prism_inspector::widgets::*;
 use prism_inspector_core::InspectorCorePlugin;
 use prism_inspector_core::graph::{GraphEditor, NodesPanelCommand as C, Target};
@@ -54,10 +54,25 @@ struct Rig {
 }
 
 fn rig(name: &str, text: &str) -> Option<Rig> {
+    rig_with(name, text, true)
+}
+
+/// A rig for the motion tests: 16 ms a frame, whatever the machine does, and the motion on.
+fn motion_rig(name: &str, text: &str) -> Option<Rig> {
+    rig_with(name, text, false)
+}
+
+fn rig_with(name: &str, text: &str, reduce_motion: bool) -> Option<Rig> {
     let Some(mut gpu) = GpuTestContext::new() else {
         println!("SKIP {name}: no GPU adapter");
         return None;
     };
+    if !reduce_motion {
+        gpu.app()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(16),
+            ));
+    }
     gpu.app()
         .add_plugins((
             FeathersPlugins,
@@ -89,6 +104,15 @@ fn rig(name: &str, text: &str) -> Option<Rig> {
     };
     r.canvas_mut().active = true;
     r.canvas_mut().size = SIZE;
+    // The minimap has its own test (`tests/node_canvas_minimap.rs`); here it would sit over the
+    // corner of the canvas the old checks press.
+    r.canvas_mut().minimap.mode = prism_inspector::widgets::node_canvas::MinimapMode::Never;
+    // These tests check the paths and the model, to the pixel: the glide of a released pan and the
+    // ease of the wheel (the motion tests below) are off here, as under `reduce_motion`.
+    r.gpu
+        .world_mut()
+        .resource_mut::<prism_inspector::theme::UiPrefs>()
+        .reduce_motion = reduce_motion;
     r.send(C::OpenGraph {
         path: PATH.into(),
         graph: Box::new(parse(text).expect("the test graph parses")),
@@ -454,7 +478,7 @@ fn clicks_and_a_marquee_select_and_empty_canvas_clears() {
     // A marquee that touches only `out`, with Shift: added to what was selected.
     r.key(KeyCode::ShiftLeft, ButtonState::Pressed);
     r.gpu.update_n(2);
-    r.drag(Vec2::new(650.0, 500.0), Vec2::new(700.0, 520.0));
+    r.drag(Vec2::new(300.0, 520.0), Vec2::new(360.0, 560.0));
     r.key(KeyCode::ShiftLeft, ButtonState::Released);
     r.gpu.update_n(2);
     assert_eq!(r.selected(), ["a", "b", "c"], "nothing there: unchanged");
@@ -529,16 +553,16 @@ fn the_wheel_zooms_around_the_pointer_within_the_policy_and_nodes_collapse() {
     r.canvas_mut().set_view(0.45, Vec2::ZERO);
     r.gpu.update_n(2);
     assert!(!r.canvas().collapsed());
-    let body_visible = |r: &mut Rig| {
+    // The ports are the body of a node: below zoom 0.4 none is spawned (a tick stands for each).
+    let ports = |r: &mut Rig| {
         let w = r.gpu.world_mut();
-        let mut q = w.query::<(&Node, &NodeBody)>();
-        q.iter(w).all(|(n, _)| n.display != Display::None)
+        w.query::<&PortDot>().iter(w).count()
     };
-    assert!(body_visible(&mut r));
+    assert!(ports(&mut r) > 0);
     r.canvas_mut().set_view(0.35, Vec2::ZERO);
     r.gpu.update_n(2);
     assert!(r.canvas().collapsed());
-    assert!(!body_visible(&mut r), "title bars only");
+    assert_eq!(ports(&mut r), 0, "title bars only");
     for _ in 0..20 {
         r.scroll(pivot, -5.0);
     }
@@ -623,17 +647,16 @@ fn delete_undo_redo_and_framing_are_keys() {
 }
 
 #[test]
-fn search_and_add_from_space_right_click_and_a_dropped_wire() {
+fn search_and_add_from_space_tab_the_menu_and_a_dropped_wire() {
     let Some(mut r) = rig("palette", GRAPH) else {
         return;
     };
-    // Right click on empty canvas.
+    // A tap of `Tab` opens it at the pointer (a right click opens the context menu, whose first
+    // entry is "Add node...": `a_right_click_opens_the_context_menu_of_what_is_under_it`).
     let spot = Vec2::new(200.0, 400.0);
-    r.press(spot, PointerButton::Secondary);
-    r.step();
-    r.release_click(spot, PointerButton::Secondary);
-    r.gpu.update_n(2);
-    assert!(r.palette().open, "right click opens the palette");
+    r.moved(spot);
+    r.tap(KeyCode::Tab);
+    assert!(r.palette().open, "Tab opens the palette");
     {
         let e = r.canvas().palette;
         let n = r.gpu.world().get::<Node>(e).unwrap();
@@ -731,10 +754,9 @@ fn a_color_entry_makes_a_swatch_const_and_the_library_is_listed() {
         .find(|n| n.label.as_deref() == Some("Color"))
         .unwrap();
     assert!(matches!(n.op, Op::Const(Lit::Rgba(_))));
-    // Right click, then check the entries cover the three sources.
-    r.press(Vec2::new(200.0, 450.0), PointerButton::Secondary);
-    r.release_click(Vec2::new(200.0, 450.0), PointerButton::Secondary);
-    r.gpu.update_n(2);
+    // Open the palette, then check the entries cover the three sources.
+    r.moved(Vec2::new(200.0, 450.0));
+    r.tap(KeyCode::Space);
     let keys: Vec<&str> = r.palette().items.iter().map(|i| i.key.as_str()).collect();
     assert!(keys.contains(&"op:Mul"), "intrinsics");
     assert!(
@@ -847,6 +869,15 @@ fn number_vector_color_text_and_choice_controls_inside_a_box_edit_the_graph() {
     let Some(mut r) = rig("controls", TOOLS) else {
         return;
     };
+    // The inline values of a node are live controls while it is selected (or under the pointer):
+    // select the six that have one (a bigger selection has none live, to keep the entity count).
+    r.send(C::Select {
+        nodes: ["a", "m", "v", "c", "sw", "mode"]
+            .map(String::from)
+            .to_vec(),
+        extend: false,
+    });
+    r.gpu.update_n(4);
     // A number: a constant's value. The widget is the same entity before and after the edit (a
     // node being edited is never rebuilt under the pointer).
     let a = r.control(ControlTarget::Const { node: "a".into() });
@@ -1052,7 +1083,7 @@ fn double_clicking_a_wire_inserts_a_reroute_at_that_point() {
     };
     // The wire m -> mode.on, with `mode` moved out of the way so that nothing sits on the wire.
     r.send(C::Move {
-        nodes: vec![("mode".into(), (520.0, 420.0))],
+        nodes: vec![("mode".into(), (580.0, 420.0))],
         is_final: true,
     });
     r.step();
@@ -1171,4 +1202,860 @@ fn group_frames_and_notes_are_hit_selected_moved_and_resized() {
     r.step();
     r.tap(KeyCode::Delete);
     assert!(r.graph().comments.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session U6 (prism-az1.8): the canvas of `docs/ux-overhaul-proposal.md` section 4
+// ---------------------------------------------------------------------------------------------
+
+/// `n` nodes in rows of 10, each reading the one on its left (and the first of a row a `Const`).
+fn big_graph(n: usize) -> prism_nodes::Graph {
+    use prism_nodes::{Graph, Kind, Node, Wire};
+    let cols = 10;
+    let mut g = Graph::new("big", Kind::Surface);
+    for i in 0..n {
+        let mut node = Node::new(&format!("n{i}"), Op::Mix)
+            .at(((i % cols) * 240) as f32, ((i / cols) * 120) as f32);
+        node = node.with(
+            "a",
+            if i % cols > 0 {
+                Wire::from(&format!("n{}", i - 1))
+            } else {
+                Wire::Const(Lit::F32(0.25))
+            },
+        );
+        node = node.with("b", Wire::Const(Lit::F32(0.75)));
+        g.nodes.push(node);
+    }
+    g
+}
+
+impl Rig {
+    /// Opens another graph and waits for the canvas to draw it at zoom 1.
+    fn open(&mut self, path: &str, graph: prism_nodes::Graph) {
+        self.send(C::OpenGraph {
+            path: path.into(),
+            graph: Box::new(graph),
+        });
+        self.gpu.update_n(3);
+        self.canvas_mut().set_view(1.0, Vec2::ZERO);
+        self.canvas_mut().cancel_frame_all();
+        self.gpu.update_n(2);
+    }
+
+    /// The entities under the canvas node: nodes, ports, texts, wires.
+    fn canvas_entities(&mut self) -> usize {
+        let root = self.canvas().canvas;
+        let w = self.gpu.world();
+        let mut n = 0;
+        let mut stack = vec![root];
+        while let Some(e) = stack.pop() {
+            n += 1;
+            if let Some(ch) = w.get::<Children>(e) {
+                stack.extend(ch.iter());
+            }
+        }
+        n - 1
+    }
+
+    fn menu_open(&self) -> bool {
+        prism_inspector::widgets::kit::menu_is_open(self.gpu.world())
+    }
+
+    fn proxy_tip(&mut self) -> Option<(Display, prism_inspector::widgets::kit::Tooltip)> {
+        let w = self.gpu.world_mut();
+        let mut q = w.query::<(
+            &Node,
+            &prism_inspector::widgets::kit::Tooltip,
+            &TooltipProxy,
+        )>();
+        q.iter(w).next().map(|(n, t, _)| (n.display, t.clone()))
+    }
+
+    fn frames_until(&mut self, what: &str, max: usize, mut done: impl FnMut(&mut Rig) -> bool) {
+        for _ in 0..max {
+            if done(self) {
+                return;
+            }
+            self.gpu.update_n(1);
+        }
+        assert!(done(self), "{what}: not within {max} frames");
+    }
+}
+
+use prism_inspector::widgets::node_canvas::hover::TooltipProxy;
+use prism_inspector::widgets::node_canvas::{Hover, MinimapMode};
+
+#[test]
+fn a_node_costs_at_most_thirty_entities_and_what_the_view_does_not_reach_does_not_exist() {
+    let Some(mut r) = rig("budget", GRAPH) else {
+        return;
+    };
+    r.open("materials/big.pgraph", big_graph(200));
+    let nodes = 200.0;
+    // Zoom 1: only the nodes near the view exist.
+    let at_one = r.canvas().spawned_nodes();
+    assert!(at_one < 80, "{at_one} of 200 nodes at zoom 1 in 800x600");
+    let per = r.canvas_entities() as f32 / nodes;
+    assert!(per <= 30.0, "{per:.1} entities per node at zoom 1");
+    // Zoom 0.5: more of them, still within the budget.
+    r.canvas_mut().set_view(0.5, Vec2::new(-200.0, -100.0));
+    r.gpu.update_n(3);
+    let per = r.canvas_entities() as f32 / nodes;
+    assert!(per <= 30.0, "{per:.1} entities per node at zoom 0.5");
+    // Fit (below 0.4 a node is its title bar): every node is there, a handful of entities each.
+    r.canvas_mut().set_view(0.25, Vec2::ZERO);
+    r.gpu.update_n(3);
+    assert!(r.canvas().collapsed());
+    assert_eq!(r.canvas().spawned_nodes(), 200);
+    let per = r.canvas_entities() as f32 / nodes;
+    assert!(per <= 12.0, "{per:.1} entities per node when collapsed");
+    // Panning brings a node in and takes one out.
+    r.canvas_mut().set_view(1.0, Vec2::ZERO);
+    r.gpu.update_n(3);
+    let first = r.canvas().node_box("n0").is_some();
+    assert!(first);
+    r.canvas_mut().set_view(1.0, Vec2::new(-1900.0, -900.0));
+    r.gpu.update_n(3);
+    assert!(r.canvas().spawned_nodes() < 80);
+}
+
+#[test]
+fn the_wheel_eases_the_zoom_and_a_released_pan_glides() {
+    let Some(mut r) = motion_rig("motion", GRAPH) else {
+        return;
+    };
+    // One notch sets a target; the view eases to it in about 70 ms, around the pointer, with no
+    // overshoot.
+    let pivot = Vec2::new(300.0, 200.0);
+    let under = r.canvas().to_canvas(pivot);
+    let (press, release) = (r.canvas().zoom, 1.0 + 3.0 * 0.1);
+    let (e, p, h) = (r.viewport, r.pointer(pivot), r.hit(pivot));
+    r.gpu.world_mut().trigger(PointerScroll {
+        entity: e,
+        pointer: p,
+        unit: MouseScrollUnit::Line,
+        x: 0.0,
+        y: 3.0,
+        hit: h,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    });
+    let target = r.canvas().motion.zoom_to.expect("a target").0;
+    assert!((target - press * release).abs() < 1e-4);
+    assert_eq!(r.canvas().zoom, press, "the zoom does not jump");
+    let mut last = press;
+    let mut frames = 0;
+    while r.canvas().motion.zoom_to.is_some() && frames < 60 {
+        r.gpu.update_n(1);
+        let z = r.canvas().zoom;
+        assert!(
+            z >= last - 1e-5 && z <= target + 1e-4,
+            "monotonic, no overshoot: {z}"
+        );
+        last = z;
+        frames += 1;
+    }
+    assert!(frames > 2 && frames <= 40, "eased over {frames} frames");
+    assert!((r.canvas().zoom - target).abs() < 1e-3);
+    assert!((r.canvas().to_canvas(pivot) - under).length() < 0.5);
+    // A middle-button drag released while moving glides on (about 140 ms), then stops.
+    let before = r.canvas().offset;
+    r.drag_with(
+        Vec2::new(400.0, 400.0),
+        Vec2::new(520.0, 380.0),
+        PointerButton::Middle,
+    );
+    // (Measured after the release's two frames: the glide has begun.)
+    let dragged = r.canvas().offset - before;
+    assert!(
+        (dragged.x - 120.0).abs() < 60.0 && dragged.x >= 119.0,
+        "{dragged}"
+    );
+    assert!(
+        r.canvas().motion.velocity.length() > 60.0,
+        "released while moving"
+    );
+    let at_release = r.canvas().offset;
+    r.frames_until("the glide ends", 120, |r| !r.canvas().motion.active());
+    let glided = r.canvas().offset - at_release;
+    assert!(
+        glided.x > 20.0 && glided.x < 400.0,
+        "a glide, not a coast: {glided}"
+    );
+    assert!(glided.y < 0.0, "in the direction it was going: {glided}");
+    // A press stops a glide on the spot.
+    r.drag_with(
+        Vec2::new(400.0, 400.0),
+        Vec2::new(520.0, 400.0),
+        PointerButton::Middle,
+    );
+    assert!(r.canvas().motion.active());
+    r.press(Vec2::new(300.0, 500.0), PointerButton::Primary);
+    assert!(!r.canvas().motion.active(), "a press stops it");
+}
+
+#[test]
+fn reduce_motion_turns_the_ease_and_the_glide_off() {
+    let Some(mut r) = rig("reduced", GRAPH) else {
+        return;
+    };
+    let z = r.canvas().zoom;
+    r.scroll(Vec2::new(300.0, 200.0), 3.0);
+    assert!(r.canvas().zoom > z * 1.2, "the wheel zooms at once");
+    assert!(r.canvas().motion.zoom_to.is_none());
+    r.drag_with(
+        Vec2::new(400.0, 400.0),
+        Vec2::new(520.0, 380.0),
+        PointerButton::Middle,
+    );
+    assert_eq!(r.canvas().motion.velocity, Vec2::ZERO, "no glide");
+}
+
+#[test]
+fn a_trackpad_scroll_pans_and_with_cmd_it_zooms() {
+    let Some(mut r) = rig("trackpad", GRAPH) else {
+        return;
+    };
+    let (z, o) = (r.canvas().zoom, r.canvas().offset);
+    let at = Vec2::new(620.0, 200.0);
+    let (e, p, h) = (r.viewport, r.pointer(at), r.hit(at));
+    r.gpu.world_mut().trigger(PointerScroll {
+        entity: e,
+        pointer: p,
+        unit: MouseScrollUnit::Pixel,
+        x: 12.0,
+        y: -30.0,
+        hit: h,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    });
+    r.step();
+    assert_eq!(r.canvas().zoom, z, "two-finger scroll does not zoom");
+    assert_eq!(r.canvas().offset - o, Vec2::new(12.0, -30.0));
+    assert_eq!(
+        r.canvas().motion.velocity,
+        Vec2::ZERO,
+        "the OS carries the momentum"
+    );
+}
+
+#[test]
+fn plus_minus_zero_and_the_arrows_move_the_view() {
+    let Some(mut r) = rig("zoomkeys", GRAPH) else {
+        return;
+    };
+    let center = r.canvas().size * 0.5;
+    let under = r.canvas().to_canvas(center);
+    r.tap(KeyCode::Equal);
+    assert!((r.canvas().zoom - 1.25).abs() < 1e-4);
+    assert!(
+        (r.canvas().to_canvas(center) - under).length() < 0.5,
+        "around the center"
+    );
+    r.tap(KeyCode::Minus);
+    assert!((r.canvas().zoom - 1.0).abs() < 1e-3);
+    r.tap(KeyCode::Equal);
+    r.tap(KeyCode::Digit0);
+    assert!((r.canvas().zoom - 1.0).abs() < 1e-3, "0 resets");
+    let o = r.canvas().offset;
+    r.tap(KeyCode::ArrowLeft);
+    assert_eq!(r.canvas().offset - o, Vec2::new(64.0, 0.0));
+    r.hold(KeyCode::ShiftLeft);
+    r.tap(KeyCode::ArrowDown);
+    r.release(KeyCode::ShiftLeft);
+    assert_eq!(r.canvas().offset - o, Vec2::new(64.0, -256.0));
+}
+
+#[test]
+fn the_cut_stroke_deletes_the_wires_it_crosses_as_one_undo_step() {
+    let Some(mut r) = rig("cut", GRAPH) else {
+        return;
+    };
+    for (to, port) in [("b", "a"), ("c", "a")] {
+        r.send(C::Connect {
+            from: prism_inspector_core::graph::Source::new("a", "out"),
+            to: Target::new(to, port),
+        });
+    }
+    r.step();
+    assert_eq!(r.canvas().wire_list.len(), 2);
+    let steps = r.editor().current().unwrap().depth().0;
+    // A right drag without Cmd or Ctrl is not a cut.
+    r.drag_with(
+        Vec2::new(262.0, 8.0),
+        Vec2::new(262.0, 330.0),
+        PointerButton::Secondary,
+    );
+    assert_eq!(r.canvas().wire_list.len(), 2);
+    // A stroke that crosses nothing deletes nothing.
+    r.hold(KeyCode::ControlLeft);
+    r.drag_with(
+        Vec2::new(560.0, 560.0),
+        Vec2::new(700.0, 560.0),
+        PointerButton::Secondary,
+    );
+    assert_eq!(r.canvas().wire_list.len(), 2);
+    // With Ctrl, down across both wires: the stroke is drawn while it goes and both wires go at
+    // the release, in one step.
+    r.press(Vec2::new(262.0, 8.0), PointerButton::Secondary);
+    r.step();
+    let (e, p, h) = (
+        r.viewport,
+        r.pointer(Vec2::new(262.0, 8.0)),
+        r.hit(Vec2::new(262.0, 8.0)),
+    );
+    r.gpu.world_mut().trigger(PointerDragStart {
+        entity: e,
+        pointer: p,
+        button: PointerButton::Secondary,
+        hit: h,
+    });
+    for k in 1..=8 {
+        let d = Vec2::new(0.0, 40.0 * k as f32);
+        let p = r.pointer(Vec2::new(262.0, 8.0) + d);
+        r.gpu.world_mut().trigger(PointerDrag {
+            entity: e,
+            pointer: p,
+            button: PointerButton::Secondary,
+            distance: d,
+            delta: Vec2::new(0.0, 40.0),
+        });
+        r.step();
+    }
+    assert!(matches!(
+        r.canvas().gesture,
+        prism_inspector::widgets::node_canvas::Gesture::Cut
+    ));
+    assert_eq!(
+        r.canvas().cut_hits.len(),
+        2,
+        "the wires it crossed are marked"
+    );
+    let segments = {
+        let w = r.gpu.world_mut();
+        w.query::<&Name>()
+            .iter(w)
+            .filter(|n| n.as_str() == "cut stroke")
+            .count()
+    };
+    assert!(segments >= 4, "the stroke is drawn: {segments} segments");
+    let p = r.pointer(Vec2::new(262.0, 328.0));
+    r.gpu.world_mut().trigger(PointerDragEnd {
+        entity: e,
+        pointer: p,
+        button: PointerButton::Secondary,
+        distance: Vec2::new(0.0, 320.0),
+    });
+    r.step();
+    r.release(KeyCode::ControlLeft);
+    assert!(r.canvas().wire_list.is_empty(), "both wires are gone");
+    assert_eq!(
+        r.editor().current().unwrap().depth().0,
+        steps + 1,
+        "one undo step"
+    );
+    assert!(r.canvas().cut.is_empty() && r.canvas().cut_hits.is_empty());
+    r.send(C::Undo);
+    r.step();
+    assert_eq!(
+        r.canvas().wire_list.len(),
+        2,
+        "and one undo brings both back"
+    );
+}
+
+#[test]
+fn alt_click_on_a_port_detaches_its_wires() {
+    let Some(mut r) = rig("detach", GRAPH) else {
+        return;
+    };
+    for (to, port) in [("b", "a"), ("c", "a")] {
+        r.send(C::Connect {
+            from: prism_inspector_core::graph::Source::new("a", "out"),
+            to: Target::new(to, port),
+        });
+    }
+    r.step();
+    r.hold(KeyCode::AltLeft);
+    let out = r.out_pos("a", "out");
+    r.click(out);
+    r.release(KeyCode::AltLeft);
+    assert!(
+        r.canvas().wire_list.is_empty(),
+        "both wires of the output went"
+    );
+}
+
+#[test]
+fn the_minimap_shows_when_the_graph_does_not_fit_is_dragged_and_never_rewritten_by_a_pan() {
+    let Some(mut r) = rig("minimap", GRAPH) else {
+        return;
+    };
+    // GRAPH is 840 wide in an 800 px view: it does not fit.
+    r.canvas_mut().minimap.mode = MinimapMode::Auto;
+    r.gpu.update_n(3);
+    assert!(r.canvas().minimap.shown, "the graph does not fit");
+    let entities = {
+        let w = r.gpu.world_mut();
+        let mut q = w.query::<(Entity, &Name)>();
+        let panel = q
+            .iter(w)
+            .find(|(_, n)| n.as_str() == "prism_inspector: minimap")
+            .map(|(e, _)| e)
+            .expect("the minimap exists");
+        let mut count = 0;
+        let mut stack = vec![panel];
+        while let Some(e) = stack.pop() {
+            count += 1;
+            if let Some(ch) = w.get::<Children>(e) {
+                stack.extend(ch.iter());
+            }
+        }
+        count
+    };
+    assert_eq!(entities, 3, "the panel, the draw and the label");
+    assert!(r.canvas().minimap_rects() >= 4, "every node is a rectangle");
+    // A pan rewrites the viewport rectangle, never the rectangles.
+    let writes = r.canvas().minimap_writes();
+    r.canvas_mut().offset += Vec2::new(-30.0, -10.0);
+    r.gpu.update_n(3);
+    assert_eq!(
+        r.canvas().minimap_writes(),
+        writes,
+        "a pan does not write the buffer"
+    );
+    // A node moved does.
+    r.send(C::Move {
+        nodes: vec![("a".into(), (24.0, 24.0))],
+        is_final: true,
+    });
+    r.gpu.update_n(3);
+    assert!(r.canvas().minimap_writes() > writes);
+    // A click on the minimap outside the viewport rectangle recenters the view on that point
+    // (zoomed in, the rectangle is a corner of the map).
+    r.canvas_mut().set_view(2.0, Vec2::ZERO);
+    r.gpu.update_n(3);
+    let rect = r.canvas().minimap_rect().expect("shown");
+    let map = r.canvas().minimap.map.unwrap();
+    let click = rect.min + map.to_panel(Vec2::new(700.0, 380.0));
+    let want = r.canvas().minimap_to_canvas(click).unwrap();
+    r.click(click);
+    let center = r.canvas().to_canvas(r.canvas().size * 0.5);
+    assert!((center - want).length() < 1.0, "{center} vs {want}");
+    // Dragging the viewport rectangle moves the view with the pointer.
+    let rect = r.canvas().minimap_rect().unwrap();
+    let before = r.canvas().to_canvas(r.canvas().size * 0.5);
+    let start = rect.min + r.canvas().minimap.map.unwrap().to_panel(before);
+    r.drag(start, start + Vec2::new(-20.0, 10.0));
+    let after = r.canvas().to_canvas(r.canvas().size * 0.5);
+    assert!(
+        after.x < before.x && after.y > before.y,
+        "{before} -> {after}"
+    );
+    // The wheel over the minimap zooms the canvas around its center.
+    let z = r.canvas().zoom;
+    r.scroll(rect.min + Vec2::new(60.0, 60.0), -2.0);
+    assert!(r.canvas().zoom < z, "zoomed out from {z}");
+    let c2 = r.canvas().to_canvas(r.canvas().size * 0.5);
+    assert!((c2 - after).length() < 1.0, "around the center of the view");
+    // Never hides it; Always shows it when the graph fits.
+    r.canvas_mut().minimap.mode = MinimapMode::Never;
+    r.gpu.update_n(2);
+    assert!(!r.canvas().minimap.shown);
+    r.canvas_mut().minimap.mode = MinimapMode::Always;
+    r.canvas_mut().set_view(0.3, Vec2::ZERO);
+    r.gpu.update_n(2);
+    assert!(r.canvas().minimap.shown);
+    // Ctrl+M cycles the mode.
+    r.canvas_mut().minimap.mode = MinimapMode::Auto;
+    r.hold(KeyCode::ControlLeft);
+    r.tap(KeyCode::KeyM);
+    r.release(KeyCode::ControlLeft);
+    assert_eq!(r.canvas().minimap.mode, MinimapMode::Always);
+}
+
+#[test]
+fn a_big_graph_is_clustered_in_the_minimap_buffer() {
+    let Some(mut r) = rig("minimap_big", GRAPH) else {
+        return;
+    };
+    r.open("materials/huge.pgraph", big_graph(1500));
+    r.canvas_mut().minimap.mode = MinimapMode::Always;
+    r.gpu.update_n(4);
+    assert!(
+        r.canvas().minimap_rects() <= 1024,
+        "{}",
+        r.canvas().minimap_rects()
+    );
+    assert!(r.canvas().minimap_rects() > 100);
+}
+
+#[test]
+fn the_chevron_folds_a_node_to_its_connected_ports_then_its_title_bar_and_the_fold_is_remembered() {
+    let Some(mut r) = rig("fold", GRAPH) else {
+        return;
+    };
+    r.send(C::Connect {
+        from: prism_inspector_core::graph::Source::new("a", "out"),
+        to: Target::new("b", "a"),
+    });
+    r.step();
+    let full = r.canvas().node_box("b").unwrap().size.y;
+    let chevron = |r: &Rig| {
+        let b = r.canvas().node_box("b").unwrap();
+        r.canvas().to_view(b.pos + b.chevron.unwrap())
+    };
+    r.click(chevron(&r));
+    let b = r.canvas().node_box("b").unwrap();
+    assert_eq!(b.fold, geom::Fold::Connected);
+    assert!(b.size.y < full, "{} < {full}", b.size.y);
+    assert_eq!(b.inputs.len(), 1, "only the wired input stays");
+    r.click(chevron(&r));
+    let b = r.canvas().node_box("b").unwrap();
+    assert_eq!(b.fold, geom::Fold::Title);
+    assert_eq!(b.size.y, geom::HEADER_H);
+    // The wire into it ends on the title bar's left edge now.
+    let w = r.canvas().input_view("b", "a").unwrap();
+    assert_eq!(
+        w,
+        r.canvas()
+            .to_view(b.pos + Vec2::new(0.0, geom::HEADER_H * 0.5))
+    );
+    r.click(chevron(&r));
+    assert_eq!(r.canvas().node_box("b").unwrap().fold, geom::Fold::Full);
+    // H folds the selection, one step.
+    r.click(r.title("c"));
+    r.tap(KeyCode::KeyH);
+    assert_eq!(
+        r.canvas().node_box("c").unwrap().fold,
+        geom::Fold::Connected
+    );
+    // The folds and the view survive closing the canvas (prism-az1.48): a new canvas, the same
+    // graph, the same view.
+    r.canvas_mut().set_view(1.5, Vec2::new(-30.0, 12.0));
+    r.gpu.update_n(2);
+    r.canvas_mut().active = false;
+    r.gpu.update_n(2);
+    r.canvas_mut().set_view(1.0, Vec2::ZERO);
+    r.canvas_mut().active = true;
+    r.gpu.update_n(3);
+    assert_eq!(r.canvas().zoom, 1.5);
+    assert_eq!(r.canvas().offset, Vec2::new(-30.0, 12.0));
+    assert_eq!(
+        r.canvas().node_box("c").unwrap().fold,
+        geom::Fold::Connected
+    );
+}
+
+#[test]
+fn the_view_of_a_graph_survives_the_canvas_being_freed() {
+    let Some(mut r) = rig("freed", GRAPH) else {
+        return;
+    };
+    r.canvas_mut().set_view(0.75, Vec2::new(-120.0, 40.0));
+    r.gpu.update_n(3);
+    // The inspector closing frees the whole canvas: a new one opens the same graph.
+    let root = {
+        let w = r.gpu.world();
+        w.get::<ChildOf>(r.viewport).unwrap().parent()
+    };
+    r.gpu.world_mut().entity_mut(r.viewport).despawn();
+    let fonts = r.gpu.world().resource::<InspectorFonts>().clone();
+    let ids = {
+        let w = r.gpu.world_mut();
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        let ids = {
+            let mut c = Commands::new(&mut q, w);
+            spawn_node_canvas(&mut c, &fonts, root)
+        };
+        q.apply(w);
+        ids
+    };
+    r.viewport = ids.viewport;
+    r.canvas_mut().active = true;
+    r.canvas_mut().size = SIZE;
+    r.gpu.update_n(4);
+    assert_eq!(r.canvas().zoom, 0.75);
+    assert_eq!(r.canvas().offset, Vec2::new(-120.0, 40.0));
+}
+
+#[test]
+fn a_right_click_opens_the_context_menu_of_what_is_under_it() {
+    use prism_inspector::widgets::kit::MenuChosen;
+    let Some(mut r) = rig("menus", TOOLS) else {
+        return;
+    };
+    r.send(C::Connect {
+        from: prism_inspector_core::graph::Source::new("a", "out"),
+        to: Target::new("m", "a"),
+    });
+    r.step();
+    let right_click = |r: &mut Rig, at: Vec2| {
+        r.press(at, PointerButton::Secondary);
+        r.step();
+        r.release_click(at, PointerButton::Secondary);
+        r.gpu.update_n(2);
+    };
+    // Empty canvas: the menu has "Add node...", which opens the palette.
+    right_click(&mut r, Vec2::new(200.0, 560.0));
+    assert!(r.menu_open(), "a menu on the empty canvas");
+    let e = r.viewport;
+    r.gpu.world_mut().trigger(MenuChosen {
+        entity: e,
+        id: "add".into(),
+        index: 0,
+    });
+    r.gpu.update_n(2);
+    assert!(r.palette().open, "Add node... opens the palette");
+    prism_inspector::widgets::kit::close_all(r.gpu.world_mut(), false);
+    r.tap(KeyCode::Escape);
+    // A node: Delete removes it (and selects it first).
+    let t = r.title("sw");
+    right_click(&mut r, t);
+    assert!(r.menu_open());
+    assert_eq!(
+        r.selected(),
+        ["sw"],
+        "a menu acts on what it was opened over"
+    );
+    r.gpu.world_mut().trigger(MenuChosen {
+        entity: e,
+        id: "delete".into(),
+        index: 1,
+    });
+    r.gpu.update_n(2);
+    assert!(r.graph().node("sw").is_none());
+    // A wire: Insert reroute.
+    prism_inspector::widgets::kit::close_all(r.gpu.world_mut(), false);
+    let (a, b) = (r.out_pos("a", "out"), r.in_pos("m", "a"));
+    let mid = geom::wire_point(a, b, 0.5);
+    right_click(&mut r, mid);
+    assert!(r.menu_open(), "a menu on a wire");
+    r.gpu.world_mut().trigger(MenuChosen {
+        entity: e,
+        id: "reroute".into(),
+        index: 0,
+    });
+    r.gpu.update_n(2);
+    assert!(r.graph().nodes.iter().any(|n| n.op == Op::Reroute));
+    // A port: Disconnect.
+    prism_inspector::widgets::kit::close_all(r.gpu.world_mut(), false);
+    let (from, to) = (
+        r.canvas().wire_list[0].from.clone(),
+        r.canvas().wire_list[0].to.clone(),
+    );
+    let port = r.in_pos(&to.node, &to.port);
+    right_click(&mut r, port);
+    assert!(r.menu_open(), "a menu on a port");
+    r.gpu.world_mut().trigger(MenuChosen {
+        entity: e,
+        id: "disconnect".into(),
+        index: 0,
+    });
+    r.gpu.update_n(2);
+    assert!(
+        !r.canvas()
+            .wire_list
+            .iter()
+            .any(|w| w.to == to && w.from == from),
+        "the wire into that port is gone"
+    );
+}
+
+#[test]
+fn a_port_says_its_type_and_what_arrives_when_the_pointer_rests_on_it() {
+    let Some(mut r) = rig("tooltips", TOOLS) else {
+        return;
+    };
+    // A float into a `vec3` input: the conversion is `f32 -> vec3`.
+    r.send(C::Connect {
+        from: prism_inspector_core::graph::Source::new("a", "out"),
+        to: Target::new("out", "base_color"),
+    });
+    r.step();
+    // The pointer on the output of the float constant.
+    let out = r.out_pos("a", "out");
+    r.moved(out);
+    r.gpu.update_n(3);
+    assert!(matches!(&r.canvas().hover, Hover::Port { node, input: false, .. } if node == "a"));
+    let (display, tip) = r.proxy_tip().expect("the tooltip proxy");
+    assert_eq!(display, Display::Flex);
+    assert!(tip.title.contains("f32"), "{tip:?}");
+    // The pointer on the input it feeds: the type it takes and the one that arrives.
+    let inp = r.in_pos("out", "base_color");
+    r.moved(inp);
+    r.gpu.update_n(3);
+    let (_, tip) = r.proxy_tip().unwrap();
+    assert!(tip.title.starts_with("base_color"), "{tip:?}");
+    let body = tip.body.unwrap_or_default();
+    assert!(body.contains("f32 \u{2192} vec3"), "f32 -> vec3: {body}");
+    // Away from everything: the proxy hides.
+    r.moved(Vec2::new(700.0, 560.0));
+    r.gpu.update_n(3);
+    assert!(matches!(r.proxy_tip(), Some((Display::None, _))));
+}
+
+#[test]
+fn a_title_bar_says_what_the_node_is_and_a_problem_says_what_is_wrong() {
+    let Some(mut r) = rig("title_tip", TOOLS) else {
+        return;
+    };
+    let t = r.title("m");
+    r.moved(t);
+    r.gpu.update_n(3);
+    let (display, tip) = r.proxy_tip().expect("a tooltip");
+    assert_eq!(display, Display::Flex);
+    assert_eq!(tip.title, "Mul");
+    assert_eq!(
+        tip.body.as_deref(),
+        Some("Math"),
+        "the category when there is no description"
+    );
+}
+
+#[test]
+fn smart_guides_pull_a_dragged_node_onto_its_neighbours_and_alt_turns_them_off() {
+    let Some(mut r) = rig("guides", GRAPH) else {
+        return;
+    };
+    // `c` is at (320, 200), under `b` (320, 0): drag it 3 units left of b's column: the guide
+    // pulls it onto x = 320 (the grid alone would put it on 320 too, so go off-grid).
+    let from = r.title("c");
+    let (e, p, h) = (r.viewport, r.pointer(from), r.hit(from));
+    r.press(from, PointerButton::Primary);
+    r.step();
+    r.gpu.world_mut().trigger(PointerDragStart {
+        entity: e,
+        pointer: p,
+        button: PointerButton::Primary,
+        hit: h,
+    });
+    let drag = |r: &mut Rig, d: Vec2| {
+        let p = r.pointer(from + d);
+        r.gpu.world_mut().trigger(PointerDrag {
+            entity: e,
+            pointer: p,
+            button: PointerButton::Primary,
+            distance: d,
+            delta: d,
+        });
+        r.gpu.update_n(2);
+    };
+    // Far from anything: the grid, no guide.
+    drag(&mut r, Vec2::new(-50.0, 0.0));
+    assert_eq!(r.at("c").0, 272.0, "the grid: 8 units");
+    assert!(r.canvas().guides.is_empty(), "{:?}", r.canvas().guides);
+    // c's top 3 units under b's bottom edge (which is not on the grid): the grid says one thing,
+    // the guide pulls the node onto b's bottom.
+    let b_bottom = {
+        let b = r.canvas().node_box("b").unwrap();
+        b.pos.y + b.size.y
+    };
+    let dy = b_bottom + 3.0 - 200.0;
+    drag(&mut r, Vec2::new(0.0, dy));
+    assert_eq!(r.at("c").1, b_bottom, "pulled onto b's bottom edge");
+    assert_eq!(r.at("c").0, 320.0, "and onto b's left edge");
+    {
+        let g = &r.canvas().guides;
+        assert!(g.iter().any(|g| !g.vertical && g.at == b_bottom), "{g:?}");
+        assert!(g.iter().any(|g| g.vertical && g.at == 320.0), "{g:?}");
+        assert!(g.len() <= 6);
+    }
+    // Alt suspends both.
+    r.hold(KeyCode::AltLeft);
+    drag(&mut r, Vec2::new(-3.0, dy));
+    assert_eq!(r.at("c"), (317.0, b_bottom + 3.0), "no grid, no guide");
+    assert!(r.canvas().guides.is_empty());
+    r.release(KeyCode::AltLeft);
+    let p = r.pointer(from);
+    r.gpu.world_mut().trigger(PointerDragEnd {
+        entity: e,
+        pointer: p,
+        button: PointerButton::Primary,
+        distance: Vec2::new(-5.0, 0.0),
+    });
+    r.step();
+    assert!(r.canvas().guides.is_empty(), "none left after the drag");
+}
+
+#[test]
+fn nodes_with_time_flow_their_wires_up_to_a_cap_and_reduce_motion_stills_them() {
+    use prism_nodes::{Graph, Kind, Node, Wire};
+    let Some(mut r) = motion_rig("flow", GRAPH) else {
+        return;
+    };
+    let mut g = Graph::new("flow", Kind::Surface);
+    g.nodes.push(Node::new("t", Op::Time).at(0.0, 0.0));
+    for i in 0..150 {
+        g.nodes.push(
+            Node::new(&format!("m{i}"), Op::Mul)
+                .at(300.0 + (i % 10) as f32 * 8.0, (i / 10) as f32 * 40.0)
+                .with("a", Wire::from("t"))
+                .with("b", Wire::Const(Lit::F32(2.0))),
+        );
+    }
+    r.open("materials/flow.pgraph", g);
+    r.canvas_mut().set_view(0.45, Vec2::new(100.0, 40.0));
+    r.gpu.update_n(4);
+    assert_eq!(r.canvas().wire_list.len(), 150);
+    assert_eq!(r.canvas().flowing_wires(), 120, "at most 120 wires flow");
+    // Under reduce_motion they all stand still.
+    r.gpu
+        .world_mut()
+        .resource_mut::<prism_inspector::theme::UiPrefs>()
+        .reduce_motion = true;
+    r.gpu.update_n(4);
+    assert_eq!(r.canvas().flowing_wires(), 0);
+    // A graph with no Time has none.
+    r.open("materials/still.pgraph", big_graph(30));
+    r.gpu.update_n(3);
+    assert_eq!(r.canvas().flowing_wires(), 0);
+}
+
+#[test]
+fn the_category_color_comes_from_the_library_and_a_required_port_is_marked() {
+    let Some(mut r) = rig("categories", GRAPH) else {
+        return;
+    };
+    r.send(C::AddNode {
+        key: "call:bevy_prism::noise::fbm3".into(),
+        at: (0.0, 300.0),
+        from: None,
+    });
+    r.send(C::AddNode {
+        key: "op:Normalize".into(),
+        at: (320.0, 400.0),
+        from: None,
+    });
+    r.step();
+    let find = |r: &Rig, f: &dyn Fn(&Op) -> bool| {
+        r.graph()
+            .nodes
+            .iter()
+            .find(|n| f(&n.op))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let fbm = find(&r, &|o| matches!(o, Op::Call(p) if p.ends_with("fbm3")));
+    let norm = find(&r, &|o| matches!(o, Op::Normalize));
+    use prism_inspector::theme::token;
+    assert_eq!(
+        r.canvas().category_of(&fbm),
+        Some(&token::CATEGORY_PROCEDURAL)
+    );
+    assert_eq!(r.canvas().category_of("b"), Some(&token::CATEGORY_MATH));
+    assert_eq!(r.canvas().category_of("a"), Some(&token::CATEGORY_CONSTANT));
+    assert_eq!(r.canvas().category_of("out"), Some(&token::CATEGORY_OUTPUT));
+    // An unwired Normalize has a required input; wired, it does not.
+    let b = r.canvas().node_box(&norm).unwrap();
+    assert!(
+        b.inputs[0].required,
+        "nothing arrives and there is no default"
+    );
+    r.send(C::Connect {
+        from: prism_inspector_core::graph::Source::new("a", "out"),
+        to: Target::new(&norm, "v"),
+    });
+    r.step();
+    assert!(!r.canvas().node_box(&norm).unwrap().inputs[0].required);
 }

@@ -10,22 +10,34 @@ use bevy::math::{Rect, Vec2};
 use prism_nodes::Ty;
 use prism_nodes::edit::Accepts;
 
-/// Width of a node box (canvas units).
-pub const NODE_W: f32 = 180.0;
-/// Height of the title bar.
-pub const HEADER_H: f32 = 26.0;
+/// Width of a node box (canvas units). §4.2: 200, was 180.
+pub const NODE_W: f32 = 200.0;
+/// Height of the title bar. §4.2: 28, was 26.
+pub const HEADER_H: f32 = 28.0;
 /// Where the preview's eye sits in the title bar: its distance from the right edge.
 pub const EYE_FROM_RIGHT: f32 = 16.0;
+/// Where the collapse chevron sits in the title bar: its distance from the right edge.
+pub const COLLAPSE_FROM_RIGHT: f32 = 40.0;
+/// Side of the buttons in a title bar (the eye, the chevron): §4.4 says 20.
+pub const HEADER_BTN: f32 = 20.0;
 /// Side of the small buttons on a thumbnail (size and shape).
-pub const THUMB_BTN: f32 = 14.0;
+pub const THUMB_BTN: f32 = 16.0;
 /// Height of a port row.
 pub const ROW_H: f32 = 24.0;
+/// Space between the title bar and the first row.
+pub const TOP_PAD: f32 = 4.0;
 /// Space under the last row.
-pub const PAD_BOTTOM: f32 = 6.0;
-/// Radius of a port dot.
-pub const PORT_R: f32 = 5.0;
-/// How near the pointer must be to a port to take it (canvas units, at least).
-pub const PORT_HIT: f32 = 11.0;
+pub const PAD_BOTTOM: f32 = 8.0;
+/// Radius of a port glyph (an 8 px glyph).
+pub const PORT_R: f32 = 4.0;
+/// How near the pointer must be to a port to take it (canvas units, at least): 16 px at zoom 1.
+pub const PORT_HIT: f32 = 16.0;
+/// A port's hit radius is never below this many screen px (§4.4: nothing under 12 px).
+pub const PORT_HIT_MIN_PX: f32 = 12.0;
+/// The box of a reroute (a 10 px dot with room to grab it).
+pub const REROUTE_SIZE: f32 = 20.0;
+/// The dot of a reroute.
+pub const REROUTE_DOT: f32 = 10.0;
 /// How near the pointer must be to a wire to take it (screen px).
 pub const WIRE_HIT_PX: f32 = 6.0;
 /// The grid nodes snap to (canvas units); `Alt` turns it off.
@@ -109,6 +121,35 @@ pub struct PortView {
     pub accepts: Accepts,
     /// Center, relative to the node's top left corner (canvas units).
     pub at: Vec2,
+    /// An input that must be wired: no default, not optional, and nothing arrives (§4.2's
+    /// required-port marker).
+    pub required: bool,
+    /// A wire arrives at (input) or leaves from (output) this port.
+    pub connected: bool,
+}
+
+/// How much of a node's body is shown (the chevron and `H`, §4.2): view state, never saved in the
+/// graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Fold {
+    /// Every port, the inline values and the preview.
+    #[default]
+    Full,
+    /// Only the ports that have a wire (Blender's hide-unconnected-sockets).
+    Connected,
+    /// The title bar: every port meets at the middle of its edges.
+    Title,
+}
+
+impl Fold {
+    /// The next state of the chevron: full, connected only, title bar, full.
+    pub fn next(self) -> Self {
+        match self {
+            Fold::Full => Fold::Connected,
+            Fold::Connected => Fold::Title,
+            Fold::Title => Fold::Full,
+        }
+    }
 }
 
 /// A node box on the canvas.
@@ -129,6 +170,13 @@ pub struct NodeBox {
     pub inputs: Vec<PortView>,
     /// The output ports.
     pub outputs: Vec<PortView>,
+    /// The collapse chevron in the title bar: its center, relative to the top left corner
+    /// (`None`: a reroute has no title bar).
+    pub chevron: Option<Vec2>,
+    /// How much of the body is shown.
+    pub fold: Fold,
+    /// A reroute: a dot, no title bar; its two ports are on the dot's left and right.
+    pub reroute: bool,
 }
 
 /// The height of a node with `rows` port rows (`collapsed`: the title bar only).
@@ -136,13 +184,13 @@ pub fn node_height(rows: usize, collapsed: bool) -> f32 {
     if collapsed {
         HEADER_H
     } else {
-        HEADER_H + rows.max(1) as f32 * ROW_H + PAD_BOTTOM
+        HEADER_H + TOP_PAD + rows.max(1) as f32 * ROW_H + PAD_BOTTOM
     }
 }
 
 /// Where row `i` has its port, relative to the node's top left corner.
 pub fn row_y(i: usize) -> f32 {
-    HEADER_H + (i as f32 + 0.5) * ROW_H
+    HEADER_H + TOP_PAD + (i as f32 + 0.5) * ROW_H
 }
 
 /// The size and shape buttons of a thumbnail slot `thumb` (relative to the node): the top right
@@ -163,14 +211,20 @@ pub fn thumb_buttons(thumb: Rect) -> (Rect, Rect) {
 impl NodeBox {
     /// The rectangle (canvas units); `collapsed` is the title bar only.
     pub fn rect(&self, collapsed: bool) -> Rect {
-        let h = if collapsed { HEADER_H } else { self.size.y };
+        let h = if collapsed && !self.reroute {
+            HEADER_H
+        } else {
+            self.size.y
+        };
         Rect::from_corners(self.pos, self.pos + Vec2::new(self.size.x, h))
     }
 
-    /// Where an output port is (canvas units). Collapsed, they all meet at the middle of the title
-    /// bar's right edge.
+    /// Where an output port is (canvas units). Collapsed (by the zoom, or the node's own fold to
+    /// the title bar), they all meet at the middle of the title bar's right edge.
     pub fn output_at(&self, i: usize, collapsed: bool) -> Vec2 {
-        if collapsed {
+        if self.reroute {
+            self.pos + self.outputs[i].at
+        } else if collapsed || self.fold == Fold::Title {
             self.pos + Vec2::new(self.size.x, HEADER_H * 0.5)
         } else {
             self.pos + self.outputs[i].at
@@ -179,11 +233,19 @@ impl NodeBox {
 
     /// Where an input port is (canvas units).
     pub fn input_at(&self, i: usize, collapsed: bool) -> Vec2 {
-        if collapsed {
+        if self.reroute {
+            self.pos + self.inputs[i].at
+        } else if collapsed || self.fold == Fold::Title {
             self.pos + Vec2::new(0.0, HEADER_H * 0.5)
         } else {
             self.pos + self.inputs[i].at
         }
+    }
+
+    /// The ports can be picked: not while the zoom collapses the nodes, nor when the node is
+    /// folded to its title bar (its ports all sit on one point).
+    pub fn ports_live(&self, collapsed: bool) -> bool {
+        self.reroute || !(collapsed || self.fold == Fold::Title)
     }
 }
 
@@ -200,6 +262,8 @@ pub enum Hit {
     Node(usize),
     /// The eye in a node's title bar.
     Eye(usize),
+    /// The collapse chevron in a node's title bar.
+    Collapse(usize),
     /// The size button of a node's thumbnail.
     ThumbSize(usize),
     /// The shape button of a node's thumbnail.
@@ -267,29 +331,58 @@ pub fn hit_test_frames(
     zoom: f32,
     collapsed: bool,
 ) -> Hit {
-    let port_r = PORT_HIT.max(9.0 / zoom);
-    if !collapsed {
-        for (n, b) in nodes.iter().enumerate().rev() {
-            for i in 0..b.outputs.len() {
-                if b.output_at(i, false).distance(p) <= port_r {
-                    return Hit::Output(n, i);
-                }
+    // A port's hit radius: 16 px at zoom 1, at least 12 screen px at any zoom, and never more
+    // than 16 px (a deep zoom must not make neighbouring rows overlap more).
+    let port_r = (PORT_HIT * zoom.min(1.0)).max(PORT_HIT_MIN_PX) / zoom;
+    for (n, b) in nodes.iter().enumerate().rev() {
+        if !b.ports_live(collapsed) {
+            continue;
+        }
+        // A reroute is a dot: its core is the node, its left side the input, its right the output.
+        let core = if b.reroute {
+            (REROUTE_DOT * 0.5 + 2.0).max(5.0 / zoom)
+        } else {
+            0.0
+        };
+        // The nearest port wins: rows are 24 px apart and the hit radius is 16.
+        let mut best: Option<(f32, Hit)> = None;
+        let mut take = |d: f32, hit: Hit| {
+            if d <= port_r
+                && (core == 0.0 || d > core)
+                && best.as_ref().is_none_or(|(bd, _)| d < *bd)
+            {
+                best = Some((d, hit));
             }
-            for i in 0..b.inputs.len() {
-                if b.input_at(i, false).distance(p) <= port_r {
-                    return Hit::Input(n, i);
-                }
+        };
+        for i in 0..b.outputs.len() {
+            let at = b.output_at(i, false);
+            if !b.reroute || p.x >= at.x {
+                take(at.distance(p), Hit::Output(n, i));
             }
         }
+        for i in 0..b.inputs.len() {
+            let at = b.input_at(i, false);
+            if !b.reroute || p.x < at.x {
+                take(at.distance(p), Hit::Input(n, i));
+            }
+        }
+        if let Some((_, hit)) = best {
+            return hit;
+        }
     }
-    // The eye is in the title bar (it stays when the node is collapsed); the size and shape
-    // buttons are on the picture under the ports.
-    let eye_r = 9.0_f32.max(7.0 / zoom);
+    // The eye and the chevron are in the title bar (they stay when the node is collapsed); the
+    // size and shape buttons are on the picture under the ports.
+    let btn_r = (HEADER_BTN * 0.5).max(7.0 / zoom);
     for (n, b) in nodes.iter().enumerate().rev() {
         if let Some(eye) = b.eye
-            && (b.pos + eye).distance(p) <= eye_r
+            && (b.pos + eye).distance(p) <= btn_r
         {
             return Hit::Eye(n);
+        }
+        if let Some(ch) = b.chevron
+            && (b.pos + ch).distance(p) <= btn_r
+        {
+            return Hit::Collapse(n);
         }
         if !collapsed && let Some(t) = b.thumb {
             let (size, shape) = thumb_buttons(t);
@@ -332,9 +425,16 @@ pub fn hit_test_frames(
     Hit::Empty
 }
 
-/// The horizontal tangent of a wire from `a` to `b`: half the horizontal gap, at least 60.
+/// The horizontal tangent of a wire from `a` to `b` (§4.3). A forward wire takes half the gap,
+/// within 48 to 220; a **backward** one (the target is left of the source) takes half the gap plus
+/// a quarter of the height, within 80 to 320, so a loop does not pinch into a knot.
 pub fn wire_tangent(a: Vec2, b: Vec2) -> f32 {
-    ((b.x - a.x).abs() * 0.5).max(60.0)
+    let dx = b.x - a.x;
+    if dx >= 0.0 {
+        (0.5 * dx).clamp(48.0, 220.0)
+    } else {
+        (0.5 * -dx + 0.25 * (b.y - a.y).abs()).clamp(80.0, 320.0)
+    }
 }
 
 /// The point of the wire's Bezier curve at `t` (the same curve `wire.wesl` draws).
@@ -394,6 +494,138 @@ pub fn wire_bounds(a: Vec2, b: Vec2, pad: f32) -> Rect {
     Rect::from_corners(lo - Vec2::splat(pad), hi + Vec2::splat(pad))
 }
 
+/// Whether the stroke from `p` to `q` (canvas units) crosses the wire from `a` to `b`: the cut
+/// stroke (§4.3). The wire is the same 32-segment polyline the hit test and the shader use.
+pub fn stroke_crosses_wire(p: Vec2, q: Vec2, a: Vec2, b: Vec2) -> bool {
+    // A cheap reject: the stroke's box against the wire's.
+    let wb = wire_bounds(a, b, 2.0);
+    // (Not `Rect::intersect`: a vertical or horizontal stroke is an empty rectangle.)
+    let (lo, hi) = (p.min(q), p.max(q));
+    if lo.x > wb.max.x || hi.x < wb.min.x || lo.y > wb.max.y || hi.y < wb.min.y {
+        return false;
+    }
+    let mut prev = a;
+    for i in 1..=32 {
+        let next = wire_point(a, b, i as f32 / 32.0);
+        if segments_cross(p, q, prev, next) {
+            return true;
+        }
+        prev = next;
+    }
+    false
+}
+
+/// Whether the segments `a`-`b` and `c`-`d` cross.
+pub fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let cross = |o: Vec2, p: Vec2, q: Vec2| (p - o).perp_dot(q - o);
+    let (d1, d2) = (cross(a, b, c), cross(a, b, d));
+    let (d3, d4) = (cross(c, d, a), cross(c, d, b));
+    if (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) {
+        return true;
+    }
+    // Touching or collinear: near enough counts (a stroke is a line of pixels).
+    segment_distance(a, c, d) < 0.25
+        || segment_distance(b, c, d) < 0.25
+        || segment_distance(c, a, b) < 0.25
+        || segment_distance(d, a, b) < 0.25
+}
+
+/// One alignment guide: a line at `at` (x for a vertical guide, y for a horizontal one) from `from`
+/// to `to` along the other axis (canvas units).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guide {
+    /// A vertical line (`at` is x) or a horizontal one (`at` is y).
+    pub vertical: bool,
+    /// Where it is.
+    pub at: f32,
+    /// Where it starts along the other axis.
+    pub from: f32,
+    /// Where it ends.
+    pub to: f32,
+}
+
+/// Most guides drawn at once (§4.1 says at most 6 pooled lines).
+pub const MAX_GUIDES: usize = 6;
+
+/// Smart guides for a node being moved (§4.1, React Flow's helper-lines method): compares the
+/// left, center and right and the top, middle and bottom of `moving` with those of `others`
+/// (the **visible** nodes, not the moving ones). Within `threshold` (canvas units) on an axis the
+/// moving box is pulled onto the match: the returned delta is what to add to `moving` to land on
+/// it (it overrides the grid). The guides are the lines of every match after the pull, at most
+/// [`MAX_GUIDES`].
+pub fn smart_guides(
+    moving: Rect,
+    others: impl Iterator<Item = Rect> + Clone,
+    threshold: f32,
+) -> (Vec2, Vec<Guide>) {
+    let marks = |r: Rect| {
+        [
+            (r.min.x, r.center().x, r.max.x),
+            (r.min.y, r.center().y, r.max.y),
+        ]
+    };
+    let mine = marks(moving);
+    let mut delta = Vec2::ZERO;
+    for axis in 0..2 {
+        let m = [mine[axis].0, mine[axis].1, mine[axis].2];
+        let mut best: Option<f32> = None;
+        for o in others.clone() {
+            let t = marks(o);
+            let t = [t[axis].0, t[axis].1, t[axis].2];
+            for a in m {
+                for b in t {
+                    let d = b - a;
+                    if d.abs() <= threshold && best.is_none_or(|bd| d.abs() < bd.abs()) {
+                        best = Some(d);
+                    }
+                }
+            }
+        }
+        if let Some(d) = best {
+            delta[axis] = d;
+        }
+    }
+    let snapped = Rect::from_corners(moving.min + delta, moving.max + delta);
+    let sm = marks(snapped);
+    let mut guides: Vec<Guide> = Vec::new();
+    for axis in 0..2 {
+        let m = [sm[axis].0, sm[axis].1, sm[axis].2];
+        for o in others.clone() {
+            let t = marks(o);
+            let t = [t[axis].0, t[axis].1, t[axis].2];
+            for a in m {
+                for b in t {
+                    if (a - b).abs() > 0.5 || delta[axis] == 0.0 && (a - b).abs() > 0.01 {
+                        continue;
+                    }
+                    let (lo, hi) = if axis == 0 {
+                        (snapped.min.y.min(o.min.y), snapped.max.y.max(o.max.y))
+                    } else {
+                        (snapped.min.x.min(o.min.x), snapped.max.x.max(o.max.x))
+                    };
+                    let g = Guide {
+                        vertical: axis == 0,
+                        at: b,
+                        from: lo,
+                        to: hi,
+                    };
+                    // Same line: grow it.
+                    if let Some(x) = guides
+                        .iter_mut()
+                        .find(|x| x.vertical == g.vertical && (x.at - g.at).abs() < 0.5)
+                    {
+                        x.from = x.from.min(g.from);
+                        x.to = x.to.max(g.to);
+                    } else if guides.len() < MAX_GUIDES {
+                        guides.push(g);
+                    }
+                }
+            }
+        }
+    }
+    (delta, guides)
+}
+
 /// The nodes whose boxes touch the marquee `rect` (canvas units), by index.
 pub fn marquee_hits(rect: Rect, nodes: &[NodeBox], collapsed: bool) -> Vec<usize> {
     nodes
@@ -427,6 +659,8 @@ mod tests {
                     ty: Some(Ty::F32),
                     accepts: Accepts::Any,
                     at: Vec2::new(x, row_y(i)),
+                    required: false,
+                    connected: false,
                 })
                 .collect()
         };
@@ -438,6 +672,9 @@ mod tests {
             size: Vec2::new(NODE_W, node_height(inputs.max(outputs), false)),
             inputs: port(inputs, 0.0),
             outputs: port(outputs, NODE_W),
+            chevron: None,
+            fold: Fold::Full,
+            reroute: false,
         }
     }
 
@@ -590,5 +827,156 @@ mod tests {
             snap_pos(Vec2::new(11.0, 13.0), false),
             Vec2::new(11.0, 13.0)
         );
+    }
+
+    #[test]
+    fn the_nearest_port_wins_and_a_port_is_easy_to_hit() {
+        // Rows are 24 px apart and the hit radius is 16: a point between two ports takes the
+        // closer one, not the first.
+        let nodes = vec![node("a", Vec2::ZERO, 3, 1)];
+        let (p0, p1) = (nodes[0].input_at(0, false), nodes[0].input_at(1, false));
+        let near_second = p0 + (p1 - p0) * 0.7;
+        assert_eq!(
+            hit_test(near_second, &nodes, &[], 1.0, false),
+            Hit::Input(0, 1)
+        );
+        // 16 px at zoom 1, 12 screen px at least when zoomed out (24 canvas units at 0.5).
+        let off = nodes[0].output_at(0, false) + Vec2::new(14.0, 0.0);
+        assert_eq!(hit_test(off, &nodes, &[], 1.0, false), Hit::Output(0, 0));
+        let far = nodes[0].output_at(0, false) + Vec2::new(22.0, 0.0);
+        assert_eq!(hit_test(far, &nodes, &[], 1.0, false), Hit::Empty);
+        assert_eq!(hit_test(far, &nodes, &[], 0.5, false), Hit::Output(0, 0));
+    }
+
+    #[test]
+    fn a_folded_node_has_no_ports_to_hit_and_its_ports_meet_on_the_title_bar() {
+        let mut n = node("a", Vec2::ZERO, 2, 1);
+        n.fold = Fold::Title;
+        n.size.y = HEADER_H;
+        assert_eq!(n.input_at(1, false), Vec2::new(0.0, HEADER_H * 0.5));
+        assert_eq!(n.output_at(0, false), Vec2::new(NODE_W, HEADER_H * 0.5));
+        assert_eq!(
+            hit_test(Vec2::new(0.0, HEADER_H * 0.5), &[n], &[], 1.0, false),
+            Hit::Node(0)
+        );
+        assert_eq!(Fold::Full.next(), Fold::Connected);
+        assert_eq!(Fold::Connected.next(), Fold::Title);
+        assert_eq!(Fold::Title.next(), Fold::Full);
+    }
+
+    #[test]
+    fn a_reroute_is_a_dot_with_an_input_on_the_left_and_an_output_on_the_right() {
+        let mut r = node("r", Vec2::new(100.0, 100.0), 1, 1);
+        r.reroute = true;
+        r.size = Vec2::splat(REROUTE_SIZE);
+        let c = Vec2::splat(REROUTE_SIZE * 0.5);
+        r.inputs[0].at = c;
+        r.outputs[0].at = c;
+        let centre = r.pos + c;
+        let nodes = [r];
+        assert_eq!(hit_test(centre, &nodes, &[], 1.0, false), Hit::Node(0));
+        assert_eq!(
+            hit_test(centre + Vec2::new(11.0, 0.0), &nodes, &[], 1.0, false),
+            Hit::Output(0, 0)
+        );
+        assert_eq!(
+            hit_test(centre - Vec2::new(11.0, 0.0), &nodes, &[], 1.0, false),
+            Hit::Input(0, 0)
+        );
+    }
+
+    #[test]
+    fn wire_tangents_follow_the_mockup_forward_and_backward() {
+        // Forward: half the gap within 48 to 220.
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(40.0, 0.0)), 48.0);
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(200.0, 50.0)), 100.0);
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(900.0, 0.0)), 220.0);
+        // Backward: half the gap plus a quarter of the height, within 80 to 320.
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(-20.0, 0.0)), 80.0);
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(-200.0, 200.0)), 150.0);
+        assert_eq!(wire_tangent(Vec2::ZERO, Vec2::new(-900.0, 900.0)), 320.0);
+        // The curve ends where the ports are, the hit test follows it.
+        let (a, b) = (Vec2::new(300.0, 100.0), Vec2::new(100.0, 160.0));
+        assert!(wire_point(a, b, 0.0).distance(a) < 1e-3);
+        assert!(wire_point(a, b, 1.0).distance(b) < 1e-3);
+        assert!(wire_distance(wire_point(a, b, 0.4), a, b) < 0.5);
+    }
+
+    #[test]
+    fn the_stroke_cuts_the_wires_it_crosses_and_only_those() {
+        let (a, b) = (Vec2::new(0.0, 0.0), Vec2::new(300.0, 120.0));
+        let mid = wire_point(a, b, 0.5);
+        // A stroke across the middle.
+        assert!(stroke_crosses_wire(
+            mid - Vec2::new(0.0, 40.0),
+            mid + Vec2::new(0.0, 40.0),
+            a,
+            b
+        ));
+        // One that stops short of it, and one far away.
+        assert!(!stroke_crosses_wire(
+            mid - Vec2::new(0.0, 40.0),
+            mid - Vec2::new(0.0, 10.0),
+            a,
+            b
+        ));
+        assert!(!stroke_crosses_wire(
+            Vec2::new(0.0, 300.0),
+            Vec2::new(300.0, 320.0),
+            a,
+            b
+        ));
+        // A vertical stroke across a horizontal wire.
+        let (h0, h1) = (Vec2::new(0.0, 44.0), Vec2::new(120.0, 44.0));
+        assert!(stroke_crosses_wire(
+            Vec2::new(62.0, 8.0),
+            Vec2::new(62.0, 48.0),
+            h0,
+            h1
+        ));
+        assert!(segments_cross(
+            Vec2::ZERO,
+            Vec2::new(10.0, 10.0),
+            Vec2::new(0.0, 10.0),
+            Vec2::new(10.0, 0.0)
+        ));
+        assert!(!segments_cross(
+            Vec2::ZERO,
+            Vec2::new(10.0, 0.0),
+            Vec2::new(0.0, 5.0),
+            Vec2::new(10.0, 5.0)
+        ));
+    }
+
+    #[test]
+    fn smart_guides_pull_within_the_threshold_and_draw_the_matching_lines() {
+        let other = Rect::from_corners(Vec2::new(300.0, 0.0), Vec2::new(500.0, 100.0));
+        // A box whose top is 4 units under the other's top: pulled up by 4, a horizontal guide.
+        let moving = Rect::from_corners(Vec2::new(0.0, 4.0), Vec2::new(200.0, 104.0));
+        let (d, g) = smart_guides(moving, [other].into_iter(), 6.0);
+        assert_eq!(d, Vec2::new(0.0, -4.0));
+        assert!(g.iter().any(|l| !l.vertical && l.at == 0.0), "{g:?}");
+        // The right edge 3 units short of the other's left: pulled right by 3, a vertical guide.
+        let moving = Rect::from_corners(Vec2::new(97.0, 400.0), Vec2::new(297.0, 500.0));
+        let (d, g) = smart_guides(moving, [other].into_iter(), 6.0);
+        assert_eq!(d.x, 3.0);
+        assert!(g.iter().any(|l| l.vertical && l.at == 300.0), "{g:?}");
+        // Out of range: no pull, no lines.
+        let moving = Rect::from_corners(Vec2::new(0.0, 200.0), Vec2::new(150.0, 260.0));
+        let (d, g) = smart_guides(moving, [other].into_iter(), 6.0);
+        assert_eq!(d, Vec2::ZERO);
+        assert!(g.is_empty());
+        // Never more than six lines, however many nodes line up.
+        let many: Vec<Rect> = (0..20)
+            .map(|i| {
+                Rect::from_corners(
+                    Vec2::new(300.0 + i as f32 * 4.0, 0.0),
+                    Vec2::new(340.0 + i as f32 * 4.0, 50.0),
+                )
+            })
+            .collect();
+        let moving = Rect::from_corners(Vec2::new(0.0, 0.0), Vec2::new(40.0, 50.0));
+        let (_, g) = smart_guides(moving, many.into_iter(), 400.0);
+        assert!(g.len() <= MAX_GUIDES);
     }
 }

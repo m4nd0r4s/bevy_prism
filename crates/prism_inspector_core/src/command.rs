@@ -695,13 +695,14 @@ fn run_undo(
         {
             world.write_message(NodesPanelCommand::Show { path: path.clone() });
         }
-        for _ in 0..want.abs_diff(current) {
-            world.write_message(if want < current {
-                NodesPanelCommand::Undo
-            } else {
-                NodesPanelCommand::Redo
-            });
-        }
+        // One command whatever the distance: one compile, one revision (prism-az1.71).
+        world.write_message(if target.is_none() && want < current {
+            NodesPanelCommand::Undo
+        } else if target.is_none() {
+            NodesPanelCommand::Redo
+        } else {
+            NodesPanelCommand::UndoTo { applied: want }
+        });
         return;
     }
     world.insert_resource(std::mem::take(state));
