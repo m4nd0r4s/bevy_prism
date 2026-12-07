@@ -1526,3 +1526,92 @@ The merge needed no code fix: main's black-thumbnail fix and U6's "a tile is a p
 ### What remains
 
 Every item is a bead under prism-az1 (label `ux`): .73 (U7: radius 8, shadow, shimmer, stale-thumbnail state, glyph shapes), .74 (U8: Surface Output captions, Tidy the authored layouts), .75 (U8: menu entries Rename, Mute, Documentation, Promote constants), .76 (post-v0.8.0: edge auto-pan while dragging), .77 (U12: zoom every frame costs about +1 ms). Closed by U6: .8, .23, .24, .30, .48, .71, and .78 (the tooltip check polls).
+
+
+## Deviations (U7)
+
+Session U7 (bead prism-az1.9, with .31, .73, .79, .80 and .81): the graph workspace around the node canvas. Pictures: [`docs/ux/img/u7/`](ux/img/u7/) (`real_*` are the real `graph_editor` window, 2800 by 1720 px, `rig_*` are the test rig). Commits: `0d2c1f7` (.80), `67a3670` (.81, .31, M5 state in the file), `8279487` (the workspace), `2305358` (the script builds a 5-node graph), `43702c9` (.73), `6483b4e` (perf), `fd17ea6` (rename, pictures), `6da58f4`, `0d48abe`, `cdc8959`, `d16cc9b` (bench, boundary, clippy and script fixes found by the gate), and the docs and pictures commit that carries this section.
+
+### What was built
+
+- **The workspace** (`panels::nodes`): a root absolute at the left of the shell's zone, with a toolbar (save, undo, redo, view menu, minimap, eye, flow, layers, compile state, pause, zoom pill, maximize, close), the **blackboard** (Params, Textures, Variants, Instance, Globals, Curves and gradients as Details categories, filter, Unused chip, `+` menu of kinds, drag a row onto the canvas for a Property node, `Alt` + click selects the users, double click renames), the **Nodes page** of the zone (the Graphs list as an `ItemList` and a card while the canvas is closed; the main preview and the **selection inspector** while it is open), the **bottom drawer** (Problems, Code, History; `Cmd+J`) and the **peek** (`\`, hides the workspace while held). Modes: Workspace (default) and Overlay (the canvas alone, the U6 look). Sizes of the blackboard and the drawer are resizable with the pointer and kept in the prefs.
+- **The selection inspector** (Details categories): node (label, preview, inputs with the connected source, Generated code with the node's lines, Used by, Graph settings), graph (name, Surface, Pipeline, Depth and fog, Features), group, note, wire (from, to, conversion) and property.
+- **The main preview** (M5): mesh, light preset, background and pin-a-node chips, orbit by drag, dolly by wheel, light direction as two number fields; the state is saved in the `.pgraph` (`preview: (light, size, mesh, lighting, background, pin)`, the `look` is untouched); old files still load (`tests/format.rs`, golden `crates/prism_nodes/tests/golden/u7/preview_state.pgraph`). The camera's clear colour comes from a token (prism-az1.31).
+- **Canvas polish** (prism-az1.73): radius 8, a drop shadow (off above 128 nodes), a shimmering skeleton, a dimmed stale picture, the reason of a missing picture in the slot and in its tooltip.
+- **The scrollbar** of the virtual table (`spawn_virtual_scrollbar`): press centres the thumb, drag scrolls; the quick-add uses it.
+
+### The three bugs
+
+- **prism-az1.79, the preview's light and orbit did not follow a drag.** The Feathers sliders kept their own value until a rebuild. They are now the kit's `NumberField`s whose value is pushed from `GraphPreviews.light` every frame; the orbit drag moves the camera on the same frame (`drive_camera` and render-on-demand wake). Test: `the_light_fields_follow_a_drag_every_frame_and_the_orbit_drag_moves_the_camera` (`tests/nodes_workspace.rs`, real `PointerInput`, `drag_hold`).
+- **prism-az1.80, the quick-add could not scroll.** There was no wheel or pixel handler on the virtual table and the palette's `ensure_visible` ran every frame and put the row back. Now the table scrolls by lines (wheel) and pixels (trackpad), has a scrollbar, and `ensure` runs only when the highlight moves. Test: `the_quick_add_scrolls_with_the_wheel_and_the_trackpad_and_its_scrollbar_follows` (`tests/node_canvas_pointer.rs`, real wheel `PointerInput`; it fails without the `ensure` flag).
+- **prism-az1.81, coming back to a big graph redrew every thumbnail, lagged and left most nodes with "no preview".** Three causes. (1) Closing the canvas tore down the tiles and the `drawn` set, so every picture went back to a skeleton and was re-rendered: tiles now **suspend** with the canvas (the atlas image, the tile map and `drawn` stay; nothing renders while the canvas is closed or the page is not Nodes). (2) The request list was cut to 32 *before* knowing which nodes can draw, so the first 32 in view took the places, including the ones that cannot draw; the request is now 64 and the cap of 32 applies to the **ready** previews only. (3) A node with no picture looked the same for three different reasons; it now says which: **by design** (a node that needs screen derivatives or other inputs the atlas does not have: 28 of the rock's 71 nodes, the triplanar chain), **for now** (more nodes in view than the atlas holds, `OVER_BUDGET`), or the compile error. A node edited while hidden shows its old picture dimmed (the stale state) until it redraws. Tests: `tests/graph_preview.rs` (switch-back keeps tiles and draws nothing, the budget, closed-canvas semantics), `crates/prism_nodes/tests/preview.rs` (rock: 42 ready, 28 by design), `tests/preview_tiles.rs` (the shimmer, no black square).
+
+### Budgets, measured (release, M4 Pro, load average 10 to 21)
+
+| Row | Budget | Measured | Holds? |
+|---|---|---|---|
+| Canvas idle, 200 nodes, fit | at most +0.5 ms | +0.40 to +0.53 ms (p10) | marginal |
+| Canvas idle, zoom 0.5 | at most +0.5 ms | +0.53 to +0.60 ms | **over under load** |
+| Canvas idle, zoom 1.0 | at most +0.5 ms | +0.51 ms | marginal |
+| Pan every frame, fit / zoom 1.0 | at most +0.4 ms over idle | +0.19 / -0.09 ms | yes |
+| Minimap, smart guides | at most 0.1 ms | +0.03, +0.01 ms | yes |
+| Wire flow (120 wires) | 0 CPU | +0.03 ms | yes |
+| Workspace idle, 200 nodes (toolbar, blackboard, inspector, drawer, preview) | at most +1.0 ms (new row) | +0.79 ms | yes |
+| Preview: settled atlas, canvas closed | at most the closed canvas | 2.39 and 2.17 ms main-world p95 3.0 and 2.8 | yes |
+| Rock: switch back, worst frame (first 6 frames) | at most 12 ms; no compile, no draw, every picture back at once | 3.15 ms; compiles 3 to 3, draws 297 to 297; pictures back in frame 0 | yes |
+| Rock: first open, worst frame | not budgeted | 25.8 ms | prism-az1.87 |
+
+**The U6 canvas rows no longer hold with a margin.** U6 measured +0.29, +0.42 and +0.39 ms on the same method; U7 measures +0.43, +0.60 and +0.51 at a load average of 11. I removed what I could find (shimmer ruled out by experiment, quick keys for the idle systems, messages instead of `ResMut`, shadows off above 128 nodes, the bench measures the canvas in Overlay mode), but the rows are noisy at the half-millisecond level when the machine is loaded, and a run at a load of 8 to 13 failed `PRISM_UI_BENCH=1` 7 of 8 times on one row or another by 0.01 to 0.16 ms. `PRISM_BENCH_SOFT=1` prints every row without failing. Decision for the author: keep the +0.5 ms budget and bring the rows down (prism-az1.88, U12), or accept +0.6 ms.
+
+### What differed from the plan
+
+- **Main preview light**: two number fields (azimuth, elevation), not a handle on the sphere (prism-az1.84); the mesh presets are the ones `PREVIEW_MESHES` lists, no custom mesh.
+- **The peek cuts**; the mockup fades to 15 percent (prism-az1.85).
+- **Graphs list**: name, kind and node count; no thumbnails (prism-az1.86).
+- **Fixed-width chips** (compile state 158 px, zoom pill 54 px) so the toolbar does not shift under the pointer; the mockup's compile chip changes width.
+- **A tab switch no longer rebuilds the canvas**; the shell workspace systems run in `Update` after `pages::drive` (the Feathers swatch system in `PostUpdate` panicked on children despawned in the same frame).
+- **`tests/nodes_panel.rs` was replaced** by `tests/nodes_workspace.rs` (the old tests moved to the workspace rig).
+- **The scripted fixtures open under existing paths** (`materials/graph_editor.pgraph`, `materials/graph_preview/texture_chain.pgraph`) because the gate rejects `unresolved import` in the log, which a graph opened under a path with no file produces; the breadcrumb of `real_drawer-problem.png` therefore shows the graph's name `u7_broken` over the path of the texture chain.
+- **Remaining differences from `node_editor.png`** (honestly): the mockup's texture chain has a group frame "Albedo" with colour dots, a yellow note, a Surface Output with grouped ports and captions, the quick-add open over the canvas, a problem with a **Fix: use xy** button, and a minimap and inspector header with a `...` menu, a docs link, a mute switch, "v4 to v3" chips and modified dots; the workspace has the same layout (blackboard left, canvas, preview and inspector right, drawer below) and the same chrome, but not those (prism-az1.74, .82, .83); the thumbnails are the real renders (the mockup's are drawn), and vec4, matrix and texture glyphs are still simplified (prism-az1.89); at 1280 px the breadcrumb is cut (prism-az1.85, `rig_workspace_narrow_1280.png`; a real window cannot be resized by the script, the narrow picture is the rig's).
+
+### Scripted checks changed
+
+`graph_editor`: new phase 7c `u7_workspace` builds a 5-node graph (a param, a Color, a Mul, the output, a Property node dropped from the blackboard) using only the blackboard, the inspector and the quick-add with real pointers, and checks the wires and the compile; `u7_pictures` writes the `u7-*` shots. `graph_editor_bench`: the canvas rows run in Overlay mode, a workspace row, the switch-back measurement (with assertions), `PRISM_BENCH_SOFT=1`. `graph_basics`, `grass`, `material_lab`, `material2d`, `particle_curves`, `vfx_inspector` needed no change.
+
+### Goldens
+
+Added: `crates/prism_nodes/tests/golden/u7/preview_state.pgraph` (the format round trip of `look` and `preview`) and `tests/golden/apple_m4_pro_metal/ui/workspace_{blackboard,inspector_node,drawer}.png` (`the_workspace_chrome_goldens`, crops of the workspace at 1600 by 1000: the toolbar shows the compile time and the preview is the rig's, so neither is a golden). Changed deliberately: `canvas_rock_graph_{detail,fit,collapsed}.png` (radius 8, shadow, new skeleton). The `rig_*` pictures come from `cargo test -p prism_inspector --test nodes_workspace pictures -- --ignored`.
+
+### Gate
+
+One chunk at a time with `scripts/gate.sh --base 985ff1b --configs <config> --steps <steps> [--examples ...]`, `CARGO_INCREMENTAL=0`, a machine at a load average of 10 to 21.
+
+| Config | Step | Result |
+|---|---|---|
+| none | fmt (42 files since 985ff1b) | PASS |
+| none | tests | first run **FAIL** (`prism_bevy_compat` boundary: the preview imported `Extent3d` and `TextureDimension` from `bevy::render`; fixed in `0d48abe`), then PASS, 176 suites, 1236 tests |
+| none | doctests | PASS, 21 suites, 113 tests |
+| none | clippy | first run **FAIL** (`too_many_arguments` on the blackboard row observer, `cdc8959`), then PASS (40 examples) |
+| none | doc | PASS |
+| inspector | tests | PASS, 184 suites, 1264 tests |
+| inspector | clippy, doc | PASS (44 examples) |
+| inspector | examples | `material_lab`, `grass`+check, `particle_curves`+check, `vfx_inspector`+check, `graph_basics`+check PASS; `graph_editor`+check first **FAIL** ("unresolved import" in the log: the U7 phases opened graphs under paths with no file, `d16cc9b`), then PASS |
+| 2d | tests | **FLAKY**: `the_shell_chrome_goldens` (`shell_palette`, 126 px differ) failed in the gate run and on the first re-run at a load of 15 to 21, then passed 5 of 5 (prism-az1.90); everything else 182 suites, 1261 tests PASS |
+| 2d | doctests | PASS, 21 suites, 116 tests |
+| 2d | clippy, doc | PASS (43 examples) |
+| 2d | examples | `material2d` PASS |
+| inspector-2d | tests | PASS, 193 suites, 1298 tests |
+| inspector-2d | clippy | PASS (47 examples) |
+| inspector-2d | examples | `material2d`+check, `vfx_inspector`+check PASS |
+
+After the last library change (`cdc8959`) the inspector and inspector-2d tests, the inspector examples and the clippy of every config were run again; after the last test change (`4bd6030`) `nodes_workspace` was run in the none, 2d and inspector-2d configs, clippy and fmt again. `debug`, `debug-area` and `debug-2d` were not run (U7 touches nothing behind `bevy_prism/debug`). The canvas idle rows of `PRISM_UI_BENCH=1` are over budget under load (see the table above); that bench is not part of `gate.sh`.
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`): .82 and .83 (U8: the inspector's header extras, modified dots, Fix buttons), .74 and .75 (U8, from U6), .84 (post-v0.8.0: a light handle, more meshes), .85 (U12: the peek fades, 1280 px limits), .86 (post-v0.8.0: Graphs list thumbnails), .87 (U12: first open of a big graph, 25 ms worst frame), .88 (U12: the canvas idle budget, marginal), .89 (post-v0.8.0: dot-pattern port glyphs, the rest of .73), .90 (U12: the shell_palette golden flake). Closed by U7: .9, .31, .73 (radius, shadow, shimmer, stale state; the glyphs moved to .89), .79, .80, .81.
+
+### Decisions for the author
+
+1. The canvas idle budget: keep +0.5 ms and pay for it in U12 (prism-az1.88), or accept about +0.6 ms.
+2. The peek cuts instead of fading (prism-az1.85): acceptable for v0.8.0?
+3. The main preview's light is two number fields, not a handle (prism-az1.84).

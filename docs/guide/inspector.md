@@ -236,22 +236,20 @@ The panel shows the `prism_graph` DAG in final order: jobs, render systems and c
 
 ### Nodes
 
-The shader graph editor (sessions G5, G6 and G7 of the shader graph, [`shader-graph.md`](shader-graph.md)). It is called Nodes because "Graph" is the GPU DAG above. The tab lists the `.pgraph` files under the asset folders (kind and file; `*` marks a graph with unsaved edits) and opens one when you click its row. The column then holds, top to bottom:
+The shader graph editor (sessions G5 to G9 and U7, [`shader-graph.md`](shader-graph.md) section 10). It is called Nodes because "Graph" is the GPU DAG above. The tab is the **Graphs** list (a filter field, kind chips, one row per `.pgraph` under the asset folders with its file, its kind and a dot for unsaved edits) and the card of the open graph (**Open workspace**, **Save**, **Save as...**, **New graph...**, **Rescan files**). A click on a row opens the graph in the editor; a **double click or `Enter`** opens its **workspace**. While the workspace is open the tab holds the **main preview** over the **selection inspector** instead.
 
-| Section | What it is |
+| Part of the workspace | What it is |
 |---|---|
-| the buttons | **Open canvas**, **Save (Cmd+S)**, **Save as...**, **Convert to code**, **Publish as node**, **New graph...**, **Undo**, **Redo**, **Rescan files**, and the **Pause compile** checkbox |
-| the status | the graph's path and `unsaved` or `saved`, `compile paused` or `applying...`, what the last save did (and, once, that the comments of a hand-written file were dropped) |
-| the selection | the selected node's controls (below), or the selected group's (title, color, Ungroup) or note's (text, Delete note); with several nodes, Group, Duplicate, Copy and Cut |
-| **Properties** | every property of the graph, editable: its name (a rename follows every node that reads it), its type, its default, a float's UI range, a texture's dimension, an enum's variants; `×` removes it; **Add property** adds a param, texture, variant, instance value, global, curve or gradient; a global's members (`wind: F32, dir: Vec3`) are one line of text. **Settings** also holds the graph's name and, for a subgraph, its inputs and outputs, and for a particle graph its attributes, as `name: Type` lines. A post or particle graph that names a registered host (`host: "vignette"`) gets what the host offers declared when it is opened, so the palette lists its attributes, curves, gradients and params; **Fill from host** (on any graph with a `host:`) does it again, in one undo step, for a host that registered later or a Rust type that gained a field |
-| **Settings** | the graph's name, the lighting model (with the picker of the shared `kind: Light` graphs for `Graph("path")` and of the hand-written light modules for `Custom`), blend (and the cutoff of `Masked`), cull, the flags, the render path, the sort bias, the PBR features and the space of the normal |
-| **Problems** | everything wrong with the graph, its subgraphs and light graph, and the node library: a **virtual list** (one row per problem, only the visible ones exist), a click on a row selects and frames the node (or opens the other file) and shows the problem's detail under the list with **Open file:line** and the fixes |
-| **Code** | the generated WESL, read-only, a **virtual list** of every line (no cap) that starts at the first line the selected node marks, the marked lines carry a bar |
-| **Preview** | the thumbnails' global switch and default size, the direction of the light, the material **sphere** and **Preview selected node** (below) |
+| the toolbar | the breadcrumb and the graph's kind, save, undo, redo, tidy (disabled until the authoring session), minimap, previews, data flow, the view menu, the compile chip, pause compile, the zoom, maximize, close |
+| the blackboard | the properties by section; click selects, Alt + click selects where used, a double click renames, a drag onto the canvas adds a Property node, `+` adds one, the filter and **Unused** narrow it |
+| the canvas | the nodes and wires (the sections below) |
+| the drawer | **Problems** (each with **Select node** and a fix button), **Code** (the generated WESL, marked lines, **Copy**), **History** |
+| the main preview | orbit, the wheel, mesh, light preset, background, size; renders on demand; its choices are saved in the file |
+| the selection inspector | the graph's settings, or the selected node's, group's, note's, wire's or property's controls, as collapsible categories |
 
-Every section but Code has a **Hide / Show** button on its title, so a long Properties list does not push Problems and Code out of the column.
+`Shift` + `1` shows or hides the blackboard, `Cmd` + `J` the drawer, holding `\` is the **peek**, and the view menu switches to **Overlay**. The old tab's sections (Properties, Settings, Problems, Code, Preview) are these zones.
 
-![The Nodes tab with a node's controls, the properties and the settings](../img/v0.7.0/shader-graph-editor-controls.png)
+![The workspace on texture_chain](../ux/img/u7/real_workspace-texture-chain.png)
 
 #### Previews
 
@@ -264,9 +262,9 @@ Every node that has a value can show it (session G7). In the canvas a node has a
 | the eye | click it to show or hide that node's thumbnail. Outputs, constants and reroutes have none (or a closed one), a node that reads a number property neither; a texture property, every other node, an open one |
 | **S** / **L** on the thumbnail | small (64 px) or large (160 px, drawn from a 128 px tile) |
 | the **□** / **○** button | the thumbnail is drawn on a quad (the default for UV, noise and textures) or a sphere (the default for what reads a normal, the view direction, or a light) |
-| **Previews** in the canvas header, **Thumbnails on the nodes** in the tab | the global switch. **Size** sets the default size |
-| **Preview node** in the header, **Preview selected node** in the tab | puts the selected node's value on the **material sphere** of the Nodes tab, like Unreal's Start Previewing Node, until **Clear** (or the same button again) |
-| **Light direction** | azimuth and elevation of the light a light node is shown under (a `LightOutput` chain gets one directional light and the sphere's normal) |
+| **Previews** in the toolbar | the global switch |
+| **Pin preview** in the inspector | puts the selected node's value on the **main preview**, like Unreal's Start Previewing Node, until **Show material** on the picture (or the button again) |
+| **Light direction** (under the main preview) | azimuth and elevation of the light a light node is shown under (a `LightOutput` chain gets one directional light and the sphere's normal) |
 
 **The choices are in the file.** A node's eye, size and shape (when it has its own) and the light and the default size are written into the `.pgraph` on Save (`look: (eye: false, size: Large, shape: Sphere)` on a node, `preview: (light: (az, el), size: Large)` on the graph), read back the first time the graph is looked at, and never reach the compiler: they are editor state, like a node's position.
 

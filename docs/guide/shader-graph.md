@@ -322,20 +322,41 @@ They are raised as `ShaderError` (so the Errors panel, the overlay and "Open ...
 
 What an edit costs (pipelines rebuilt): **moving a node, a comment or a group: 0**; editing a param default, or a value in a `.mat.ron`: 0; the echo of the editor's own save: 0; editing a constant or a wire: 1, the same as editing a `.wesl` today.
 
-## 10. Editing a graph on the canvas
+## 10. Editing a graph in the workspace
 
-Open the inspector's **Nodes** tab (`PRISM_INSPECTOR=Nodes`), pick a `.pgraph` and press **Open canvas** ([the controls and every key](inspector.md#nodes)). The example `graph_editor` is a sphere drawn by `materials/graph_editor.pgraph`:
+Open the inspector's **Nodes** tab (`PRISM_INSPECTOR=Nodes`): it is the **Graphs** list (a filter field, kind chips, one row per `.pgraph` with its file and a dot for unsaved edits), with the card of the open graph under it. A click opens a graph in the editor; a **double click or `Enter`** opens its **workspace**, which covers the scene left of the zone; `Esc` returns to the scene ([the controls and every key](inspector.md#nodes)). The example `graph_editor` is a sphere drawn by `materials/graph_editor.pgraph`:
 
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
   cargo run -p bevy_prism --example graph_editor --features inspector
 ```
 
-Tap `Tab` (or Space) over empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly.
+![The workspace on texture_chain: toolbar, blackboard, canvas, drawer, and in the zone the main preview over the selection inspector](../ux/img/u7/real_workspace-texture-chain.png)
+
+| Zone | What it is |
+|---|---|
+| **Toolbar** (40 px) | `Nodes > graph` with the kind and the node count, save, undo, redo, tidy (arrives with the authoring session), minimap, previews on and off, data flow, a **view menu**, the compile chip (`compiled 0.6 ms`, `applying...`, `paused`), pause compile, the zoom, maximize and close |
+| **Blackboard** (left, 260 px, resizable, `Shift+1`) | the graph's properties in sections: **Params**, **Textures**, **Variants**, **Instance**, **Globals**, **Curves and gradients**. A row has the type's glyph in the type's color, the name, a dot (green when a node reads it), and the default's own control. A click selects the property (the inspector shows it), **Alt + click** selects the nodes that use it, a **double click** puts the cursor in its name, **dragging a row onto the canvas** adds a **Property** node there, `+` adds a property of a kind, the filter and the **Unused** chip narrow the list |
+| **Canvas** | the nodes, the wires, the groups and the notes of [section 10.1](#the-canvas) below |
+| **Drawer** (bottom, 180 px, resizable, `Cmd+J`) | **Problems** (a row for each, with **Select node** and a fix button when the editor has one), **Code** (the generated WESL with the selected node's lines marked, and **Copy**), **History** (the graph's undo steps; a click jumps there, in one compile) |
+| **Main preview** (in the zone's Nodes page) | the material on a sphere, cube, plane or torus: drag to orbit, the wheel dollies, chips for the mesh, the light (Studio, Sun, Rim, Flat) and the background (dark, light, checker, gradient), a size chip (S, M, L), "Previewing Material" or the node you pinned, and the light direction of the light nodes' previews as two fields that follow your drag. It draws **on demand**: 24 frames after anything changed, and not at all while nothing does |
+| **Selection inspector** (in the zone, under the preview) | nothing selected: the graph's settings (**Graph**, **Surface**, **Pipeline**, **Depth and fog**, **Features**, each a collapsible category); a node: its header card, **Pin preview**, **Show code**, **Promote**, then the categories **Node** (label, value, the thumbnail's eye, size and shape), **Inputs** (each port's constant as a control, or where it comes from and the conversion), **Generated code**, **Used by**, **Graph settings**; several nodes: group, duplicate, copy, cut; a group or a note: title, color, text; a wire: its type, its ends and the conversion; a property: its kind, name, type, default and range, who uses it, delete |
+
+The **view menu** switches between the workspace and **Overlay**, today's inset canvas over the scene, and shows or hides the blackboard and the drawer; the sizes of the zones and the mode are remembered in `.prism/ui.ron`. Holding **`\`** (the **peek**) hides the whole workspace so you see the object the graph feeds, and releasing it brings it back.
+
+Build a graph with nothing but these: the blackboard's `+` adds a param and the inspector's number sets its default, `Tab` over the canvas adds `color`, `mul` and `saturate`, a row dragged from the blackboard makes the Property node, and four wires finish it. The `graph_editor` check does exactly that (phase 7c of its script) in a real window, with real pointers where the pointer matters.
+
+![A row of the blackboard in the air on its way to the canvas](../ux/img/u7/real_blackboard-drag.png)
+
+<a id="the-canvas"></a>Tap `Tab` (or Space) over empty canvas, type `color`, `Enter`: a Color node. Drag from its output to empty canvas, type `mul`, `Enter`: a Mul connected to it. Drag from the Mul's output to `base_color` of the output node: the sphere turns the color you made, because the edit was compiled and the generated shader replaced. Cmd + `Z` takes it back, exactly. The quick-add list scrolls with the wheel and the trackpad and has a scrollbar.
 
 ![The texture chain on the canvas of the node editor: category colors and icons, typed port shapes, real thumbnails](../ux/img/u6/real_texture-chain.png)
 
-The canvas follows the node editor mockup (`docs/ux/mockups/node_editor.html`): nodes are 200 px wide with a 28 px title bar tinted by the **category** of the node (from the library's `@node(category = ..)`), a typed glyph for every port (shape and color), required inputs marked, wires that flow where the value changes in time, a minimap, smart guides, a cut stroke, folding, tooltips and context menus. The gestures are in [the inspector guide](inspector.md#keys-and-gestures); [more pictures](../ux/img/u6/).
+The canvas follows the node editor mockup (`docs/ux/mockups/node_editor.html`): nodes are 200 px wide with a 28 px title bar tinted by the **category** of the node (from the library's `@node(category = ..)`), a radius of 8 px and a drop shadow (graphs of more than 128 nodes draw none), a typed glyph for every port (shape and color), required inputs marked, wires that flow where the value changes in time, a minimap, smart guides, a cut stroke, folding, tooltips and context menus. The gestures are in [the inspector guide](inspector.md#keys-and-gestures); [more pictures](../ux/img/u6/).
+
+![The inspector on a node: its header card, the Node and Inputs categories](../ux/img/u7/real_inspector-node.png)
+
+![The drawer with a problem: Select node](../ux/img/u7/real_drawer-problem.png)
 
 ### Build a material
 
@@ -346,7 +367,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1800 \
   cargo run -p bevy_prism --example graph_basics --features inspector
 ```
 
-Without `PRISM_EXIT_AFTER` the graph is built and left open; open the canvas from the Nodes tab and edit it by hand (Save writes the temporary folder, which is removed at exit). By hand the same look is: add the properties in the tab (**Add property**), then in the canvas add `Input uv`, a `Swizzle x`, a `Mul` by the `stripes` property, `Fract`, `Step`, a `Mix` of the two colors by the step, a second `Mix` for the gradient, a `Mul`, a texture sample behind a `StaticSwitch`, and wire the result to `base_color`.
+Without `PRISM_EXIT_AFTER` the graph is built and left open; open the workspace from the Nodes tab and edit it by hand (Save writes the temporary folder, which is removed at exit). By hand the same look is: add the properties on the blackboard (`+`), then in the canvas add `Input uv`, a `Swizzle x`, a `Mul` by the `stripes` property, `Fract`, `Step`, a `Mix` of the two colors by the step, a second `Mix` for the gradient, a `Mul`, a texture sample behind a `StaticSwitch`, and wire the result to `base_color`.
 
 ### Previews: seeing each step
 
@@ -355,20 +376,20 @@ Open the second example graph to see what each node does, step by step. `materia
 ```sh
 BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes \
   cargo run -p bevy_prism --example graph_editor --features inspector
-# then pick texture_chain in the Nodes tab and press Open canvas
+# then double click texture_chain in the Nodes tab
 ```
 
 ![A texture-effect chain with a thumbnail on every node](../img/v0.7.0/shader-graph-preview-chain.png)
 
-Select a node and press **Preview selected node** (or **Preview node** in the canvas header) to see its value on the material sphere with the material's own textures, until you clear it. The choices you make (the eye, the size and the shape of a node's thumbnail, the light, the default size) are saved in the `.pgraph` on Save (`look:` on a node, `preview:` on the graph) and never reach the compiler, like a node's position. A thumbnail is a test too: `prism_inspector_core/tests/graph_preview.rs` checks, for this kind of chain, that every tile differs from the previous one by pixels and that each equals a reference render of that sub-expression, bit for bit. The rules and the costs are in [the inspector guide](inspector.md#previews).
+Select a node and press **Pin preview** in the inspector to see its value on the main preview with the material's own textures, until you press **Show material** on the picture (the pinned node is saved in the file). The choices you make (the eye, the size and the shape of a node's thumbnail, the light, the default size, and the main preview's mesh, light preset, background and pinned node) are saved in the `.pgraph` on Save (`look:` on a node, `preview:` on the graph) and never reach the compiler, like a node's position. The thumbnails **survive** closing the canvas and switching tabs (the atlas keeps its pixels, so coming back redraws nothing); a node that has no picture says why, and a picture older than the graph is dimmed until the new one is drawn. A thumbnail is a test too: `prism_inspector_core/tests/graph_preview.rs` checks, for this kind of chain, that every tile differs from the previous one by pixels and that each equals a reference render of that sub-expression, bit for bit. The rules and the costs are in [the inspector guide](inspector.md#previews).
 
 ### Properties, settings and layout
 
-The tab edits the graph's properties and settings. A property can be added, removed, renamed (the nodes that read it follow), retyped, given a default and a range; a **Promote to property** turns a constant into a param without changing the look. Every change of the layout (a property added, removed or retyped, a setting that is part of the pipeline) builds a **new definition** of the material and swaps it in atomically: the old one draws until the new one is in, a texture or an override you set on the material survives, and a graph with errors applies nothing. A change of only a default (or a range) is a value edit: it reaches the material at once with 0 pipelines. The materials that came from the graph are the `.pgraph` loaded as a material and every `.mat.ron` with `graph:`; editing a **subgraph** or a shared light graph recompiles every graph that uses it, open in the editor or not. `model: Custom` with `light: Wesl("...")` finds the hand-written light module in the asset folders, so a `Custom` graph compiles in the editor like in the loader.
+The blackboard and the inspector edit the graph's properties and settings. A property can be added, removed, renamed (the nodes that read it follow), retyped, given a default and a range; a **Promote to property** turns a constant into a param without changing the look. Every change of the layout (a property added, removed or retyped, a setting that is part of the pipeline) builds a **new definition** of the material and swaps it in atomically: the old one draws until the new one is in, a texture or an override you set on the material survives, and a graph with errors applies nothing. A change of only a default (or a range) is a value edit: it reaches the material at once with 0 pipelines. The materials that came from the graph are the `.pgraph` loaded as a material and every `.mat.ron` with `graph:`; editing a **subgraph** or a shared light graph recompiles every graph that uses it, open in the editor or not. `model: Custom` with `light: Wesl("...")` finds the hand-written light module in the asset folders, so a `Custom` graph compiles in the editor like in the loader.
 
 ### Save, Problems, Code and the clipboard
 
-**Save** (Cmd + `S` or the button) writes the canonical text, atomically; its hash is remembered so the watcher's echo is ignored (0 pipelines); a hand-written file with comments is rewritten canonically on its first save, with a one-time notice. **Problems** lists the diagnostics of the graph, its subgraphs, its light graph and the node library, clicks select and frame the node, and the stage error of a surface value in a light chain has a **Route through custom** button. **Code** is the generated module with the selected node's lines marked. **Copy** (Cmd + `C`) puts a RON fragment of the selected nodes, their inner wires and constants (and the properties they read) on the system clipboard, **Paste** (Cmd + `V`) validates it with the same reader and remaps the ids, so it also pastes into another graph, another Prism process or a review comment; **Duplicate** is Cmd + `D`. Cmd + `G` groups the selection and a double click on a wire inserts a `Reroute`. The saved `.pgraph` has the groups, notes and reroutes; none of them reach the compiler.
+**Save** (Cmd + `S` or the button) writes the canonical text, atomically; its hash is remembered so the watcher's echo is ignored (0 pipelines); a hand-written file with comments is rewritten canonically on its first save, with a one-time notice. The drawer's **Problems** lists the diagnostics of the graph, its subgraphs, its light graph and the node library, **Select node** selects and frames the node, and the stage error of a surface value in a light chain has a **Route through custom** button. **Code** is the generated module with the selected node's lines marked. **Copy** (Cmd + `C`) puts a RON fragment of the selected nodes, their inner wires and constants (and the properties they read) on the system clipboard, **Paste** (Cmd + `V`) validates it with the same reader and remaps the ids, so it also pastes into another graph, another Prism process or a review comment; **Duplicate** is Cmd + `D`. Cmd + `G` groups the selection and a double click on a wire inserts a `Reroute`. The saved `.pgraph` has the groups, notes and reroutes; none of them reach the compiler.
 
 What an edit does: moving a node, selecting, grouping and editing a note change no text, so they recompile nothing and rebuild 0 pipelines; a **value edit** (a default) is live; a wire, a constant, a label, a new node or a property change recompile the graph (a few milliseconds for hundreds of nodes) and, after a 175 ms debounce, rebuild the pipelines that use it, like a `.wesl` edit; **Pause compile** holds those back; a graph that does not compile keeps drawing with the last good shader and the nodes with a problem get a badge.
 
@@ -604,7 +625,9 @@ The full table is in [the inspector guide](inspector.md#keys-and-gestures). The 
 | Cmd + `C`, `X`, `V` | copy, cut, paste (a RON fragment, also across graphs and processes) |
 | Cmd + `Z`, Cmd + Shift + `Z` | undo, redo (100 steps, a drag is one) |
 | Cmd + `S` | save |
-| `Esc` | close the palette, then the canvas |
+| `\\` (held) | the peek: the workspace out of the way |
+| `Shift` + `1`, `Cmd` + `J` | the blackboard, the drawer |
+| `Esc` | close the palette, then the workspace |
 
 ## 16. Troubleshooting
 

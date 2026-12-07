@@ -122,6 +122,8 @@ Verdict: [ ] pass [ ] meh [ ] fail. Notes: .....................................
 
 ## Checkpoint 1: end of U6 (node editor I: canvas and nodes)
 
+*Run by the author after U6: items 1.1 to 1.9 all **pass**; the notes are on 1.6 and 1.8 and became prism-az1.79, .80 and .81 (fixed in U7, see 'U7 re-check' below).*
+
 *(available from U6)* The canvas feel items. Use the graph editor with a graph open:
 
 ```sh
@@ -153,7 +155,7 @@ Do: pan with a middle-button drag and with `Space` + drag, **release while movin
 
 Pass looks like: releasing a pan glides to a stop in about a third of a second (not a hard stop, not a long coast, and a pan you hold still before releasing does not glide at all); a wheel notch eases to its zoom in a blink without a jump, around the cursor, and the point under the cursor does not slide; nothing drifts afterwards; with reduced motion on, both are immediate.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.2 Pan and zoom, trackpad
 
@@ -161,7 +163,7 @@ Do: two-finger scroll to pan, pinch to zoom, `Cmd` + two-finger scroll to zoom, 
 
 Pass looks like: the OS momentum is the only inertia on a scroll (no second glide on top), a pinch zooms around the pointer, and a node or wire under the pointer does not eat the gesture. (A mouse wheel zooms and a trackpad scroll pans: if your mouse wheel pans or your trackpad zooms, write it down, it is the line/pixel scroll unit and is a one-line change.)
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.3 The look: nodes, ports, wires
 
@@ -169,7 +171,7 @@ Do: compare the canvas with `docs/ux/mockups/node_editor.png` side by side. Look
 
 Pass looks like: it reads as the mockup at a glance: the same proportions (200 px nodes, 28 px title bar), the same category colors, wires 2 px at any zoom and calm (a node under the pointer raises its border, a port under it grows). Known differences from the mockup, so you do not tick *meh* for them: corner radius 6 instead of 8, no drop shadow under a node, the vec4, matrix and texture glyphs are simplified, the skeleton is static (no shimmer), no "stale thumbnail" state, and no Surface Output captions.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.4 Dragging nodes and wires
 
@@ -177,7 +179,7 @@ Do: drag nodes (guides appear within 6 px of another node's edge or center; hold
 
 Pass looks like: ports are easy to hit even at zoom 0.5 (nothing needs pixel hunting); dropping a wire near a compatible port snaps within a short distance; the cut stroke draws a thin line, marks every wire it crosses and deletes exactly those when you let go, as **one** undo step; the guides are thin lines that show only during the drag.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.5 Fold, minimap, view memory
 
@@ -185,7 +187,7 @@ Do: click the chevron in a title bar (full, then connected ports only, then titl
 
 Pass looks like: folding keeps the wires attached to their ports; the minimap follows the canvas with no lag, shows only when the graph does not fit (in the default mode); closing and reopening the inspector leaves the same zoom, offset and folded nodes.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.6 Tooltips and context menus
 
@@ -193,7 +195,7 @@ Do: rest the pointer for about half a second on a port, a title bar, the eye, th
 
 Pass looks like: the tooltip names the port's type and the type that arrives (`vec4 → vec3`), appears after a short delay, follows nothing and disappears when you move; the menus open at the pointer, match §3.5 and every entry works (they are limited to the working ones: Rename, Mute, Docs and Promote arrive with U8); `Esc` closes the menu and **not** the overlay behind it.
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: the quick-add could not be scrolled with the wheel or the trackpad, only searched (prism-az1.80, fixed in U7: re-check U7.2).
 
 ### 1.7 Wire flow
 
@@ -201,7 +203,7 @@ Do: open `materials/graph_water.pgraph` (it has a `Time` node), or add a `Time` 
 
 Pass looks like: dashes travel along the wires of the nodes whose value changes in time, and only those; other wires stay solid; the dashes run even with reduced motion on (it is state, not decoration).
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
 
 ### 1.8 Thumbnails in a real window (the black-thumbnail class)
 
@@ -209,13 +211,54 @@ Do: with the texture-effect chain graph open (`materials/graph_preview/texture_c
 
 Pass looks like: **no thumbnail is ever a black square**. One that has not drawn yet shows a hatched skeleton, and one that failed says why. (This is the class of prism-c9z.82: scripted checks read an offscreen image; only a real window shows the problem.)
 
-Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+Verdict: [x] pass [ ] meh [ ] fail. Notes: with a big graph (the rock), going back to the canvas from another tab lagged, every thumbnail went back to a skeleton and most nodes ended with 'no preview' (prism-az1.81, fixed in U7: re-check U7.3). Also noticed in the Graph tab: the preview's light controls did not follow a drag until a tab switch (prism-az1.79, fixed in U7: re-check U7.1).
 
 ### 1.9 Cost
 
 Do: run the `PRISM_BENCH_HOLD=1.0` command above (or open the rock); pan and zoom continuously for ten seconds, at fit, at 0.5 and at 1.
 
 Pass looks like: smooth at your display's refresh rate; no stutter on the first pan after opening. The bench's numbers are in "Deviations (U6)" of `docs/ux-overhaul-proposal.md`; zooming every single frame costs about +1 ms over idle, which is over the pan budget and is not asserted (a wheel notch is a short burst).
+
+Verdict: [x] pass [ ] meh [ ] fail. Notes: none (the author, U6 hand check).
+
+### U7 re-check (available from U7): the three hand-check bugs and the workspace
+
+Release build, from the repository root:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes \
+  cargo run --release -p bevy_prism --example graph_editor --features inspector
+```
+
+#### U7.1 The preview's light and orbit follow the drag (prism-az1.79)
+
+Do: double click `texture_chain` in the Nodes tab (the workspace opens). Under the main preview (the sphere in the zone) drag the two **Light direction** fields left and right, slowly and fast, and watch the number **while the button is down**; drag the sphere to orbit it, turn the wheel over it; then switch to another tab and back.
+
+Pass looks like: the numbers change under the pointer on every frame, the lit side of the sphere (pick a light graph, `graph_lights`) and the orbit follow at once, and nothing jumps when you come back from another tab.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+#### U7.2 The quick-add scrolls (prism-az1.80)
+
+Do: over the canvas press `Tab`; scroll the list with the mouse wheel, with a two-finger trackpad scroll, and by dragging its scrollbar; type a few letters, clear them, scroll again; use the arrow keys past the last visible row.
+
+Pass looks like: the list moves by rows under the wheel and by pixels under the trackpad, the thumb on the right follows and can be dragged, a scroll is never undone on the next frame, and the arrows still keep the highlighted row in view.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+#### U7.3 Coming back to a big graph (prism-az1.81)
+
+Do: double click `rock_graph` in the Nodes tab and zoom to about 50% over some nodes; wait for the thumbnails; press `Esc` (the scene), open the Materials tab, come back to Nodes and double click the graph again; repeat three times. Look at the nodes with no picture: hover one.
+
+Pass looks like: the pictures are there **in the first frame back** (no skeletons, no lag, nothing redrawn), only a node you edited redraws, and a node with no picture says why in its slot and in its tooltip ("No picture, by design": the 28 nodes of the triplanar chain need screen derivatives; "No picture for now": more nodes in view than the atlas holds).
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+#### U7.4 The workspace
+
+Do: compare with `docs/ux/mockups/node_editor.png` and `docs/ux/img/u7/`. Drag the blackboard's and the drawer's edges and double click them; `Shift` + `1` and `Cmd` + `J`; click a blackboard row, Alt + click it, double click it (rename), drag it onto the canvas; the `+`; select a node, a wire, several nodes, a group; the Graph tab; pin a node on the preview and clear it; change the mesh, light and background chips, save (`Cmd+S`), reopen the file and check the choices came back; hold `\` (the peek); the view menu's Overlay.
+
+Pass looks like: every zone resizes with the pointer and stops at its limits, the peek hides the workspace while the key is down, the inspector follows the selection, the preview is still while nothing changes (the fan of your laptop is the check), and the choices are in the saved file. Known differences from the mockup are in "Deviations (U7)" of `docs/ux-overhaul-proposal.md`.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
