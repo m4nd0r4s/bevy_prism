@@ -99,11 +99,28 @@ fn one_line(m: &str, max: usize) -> String {
     }
 }
 
-fn fix_label(f: &Fix) -> String {
+/// The label of a fix button (the Problems list of the Nodes tab and the Problems page).
+pub(crate) fn fix_label(f: &Fix) -> String {
     match f {
         Fix::RouteThroughCustom { .. } => "Fix: route through custom".into(),
         Fix::SetNormalSpaceWorld => "Fix: normal space World".into(),
         Fix::SetSwizzle { mask, .. } => format!("Fix: use {mask}"),
+    }
+}
+
+/// The command a fix button sends: one path for the drawer and the Problems page.
+pub(crate) fn fix_command(f: &Fix) -> NodesPanelCommand {
+    match f {
+        Fix::RouteThroughCustom { node } => {
+            NodesPanelCommand::RouteThroughCustom { node: node.clone() }
+        }
+        Fix::SetNormalSpaceWorld => NodesPanelCommand::SetNormalSpace {
+            space: prism_nodes::NormalSpace::World,
+        },
+        Fix::SetSwizzle { node, mask } => NodesPanelCommand::SetOp {
+            node: node.clone(),
+            op: prism_nodes::Op::Swizzle(mask.clone()),
+        },
     }
 }
 
@@ -757,22 +774,8 @@ fn on_problem_button(
     if let Ok(ProblemFix(i)) = fixes.get(ev.entity)
         && let Some(p) = tools.problems.get(*i)
     {
-        match &p.fix {
-            Some(Fix::RouteThroughCustom { node }) => {
-                out.write(NodesPanelCommand::RouteThroughCustom { node: node.clone() });
-            }
-            Some(Fix::SetNormalSpaceWorld) => {
-                out.write(NodesPanelCommand::SetNormalSpace {
-                    space: prism_nodes::NormalSpace::World,
-                });
-            }
-            Some(Fix::SetSwizzle { node, mask }) => {
-                out.write(NodesPanelCommand::SetOp {
-                    node: node.clone(),
-                    op: prism_nodes::Op::Swizzle(mask.clone()),
-                });
-            }
-            None => {}
+        if let Some(f) = &p.fix {
+            out.write(fix_command(f));
         }
     }
 }

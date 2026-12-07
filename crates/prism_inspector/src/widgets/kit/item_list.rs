@@ -28,6 +28,10 @@ use super::search::{SearchChanged, spawn_search_field};
 use crate::fonts::{ICON_LINE_HEIGHT, Icon};
 use crate::theme::{Pillar, PrismTheme, TextRole, token};
 
+/// A row whose `tags` has this bit is a **group header**: it labels the rows after it, is not counted
+/// by the chips, cannot be picked, and shows only while a row of its group does.
+pub const HEADER: u32 = 1 << 31;
+
 /// A row of the list, as the host describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemRow {
@@ -150,14 +154,29 @@ impl ItemList {
                 || super::details::fuzzy(needle, &row.path))
     }
 
-    /// The host indices that pass the chip and the filter.
+    /// The host indices that pass the chip and the filter (a group header passes with a row of its
+    /// group).
     pub fn filtered(&self) -> Vec<usize> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| self.matches(r))
-            .map(|(i, _)| i)
-            .collect()
+        let is_header = |r: &ItemRow| r.tags & HEADER != 0;
+        let mut out: Vec<usize> = Vec::new();
+        // A header waits for the first row of its group that passes.
+        let mut pending: Option<usize> = None;
+        for (i, r) in self.rows.iter().enumerate() {
+            if is_header(r) {
+                pending = Some(i);
+            } else if self.matches(r) {
+                if let Some(h) = pending.take() {
+                    out.push(h);
+                }
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Whether row `i` is a group header.
+    pub fn is_header(&self, i: usize) -> bool {
+        self.rows.get(i).is_some_and(|r| r.tags & HEADER != 0)
     }
 
     fn max_first(&self, n: usize) -> usize {
@@ -527,6 +546,7 @@ pub(super) fn on_click(
 fn pick(s: &ItemSlot, lists: &Query<&ItemList>, commands: &mut Commands, activate: bool) {
     if let Ok(l) = lists.get(s.list)
         && let Some(Some(index)) = l.shown.get(s.slot)
+        && !l.is_header(*index)
     {
         commands.trigger(ItemPicked {
             entity: s.list,
@@ -560,7 +580,25 @@ pub(super) fn on_key(
             } else {
                 s.slot.wrapping_sub(1)
             };
-            if let Some(Some(index)) = l.shown.get(to) {
+            // A group header is stepped over.
+            let to = if l
+                .shown
+                .get(to)
+                .copied()
+                .flatten()
+                .is_some_and(|i| l.is_header(i))
+            {
+                if ev.input.logical_key == Key::ArrowDown {
+                    to + 1
+                } else {
+                    to.wrapping_sub(1)
+                }
+            } else {
+                to
+            };
+            if let Some(Some(index)) = l.shown.get(to)
+                && !l.is_header(*index)
+            {
                 ev.propagate(false);
                 commands.trigger(ItemPicked {
                     entity: s.list,
@@ -622,6 +660,7 @@ pub(super) fn update(
             let n = list
                 .rows
                 .iter()
+                .filter(|r| r.tags & HEADER == 0)
                 .filter(|r| chip.tag.is_none_or(|bit| r.tags & bit != 0))
                 .count();
             if let Some(e) = list.chip_buttons.get(i)
@@ -653,7 +692,7 @@ pub(super) fn update(
             .map(|i| window.get(i).copied())
             .collect();
         // The note under the rows: nothing at all, or no match.
-        let note = if list.rows.is_empty() {
+        let note = if list.rows.iter().all(|r| r.tags & HEADER != 0) {
             format!("No {} yet", list.noun)
         } else if filtered.is_empty() {
             let needle = list.search.trim();
@@ -742,9 +781,10 @@ pub(super) fn style(
         };
         let item = l.shown.get(s.slot).copied().flatten();
         let selected = item.is_some() && item == l.selected;
+        let header = item.is_some_and(|i| l.is_header(i));
         let fill = if selected {
             theme.tinted(token::SURFACE_BASE, l.pillar.accent(), 0.10)
-        } else if hovered.get() {
+        } else if hovered.get() && !header {
             theme.color(token::SURFACE_HIGH)
         } else {
             Color::NONE
@@ -758,6 +798,16 @@ pub(super) fn style(
                 Color::NONE
             }),
         );
+        if let Ok(mut c) = colors.get_mut(slot.name) {
+            set(
+                &mut c.0,
+                theme.color(if header {
+                    token::TEXT_SECONDARY
+                } else {
+                    token::TEXT_PRIMARY
+                }),
+            );
+        }
         if let Ok(mut c) = colors.get_mut(slot.icon) {
             set(
                 &mut c.0,

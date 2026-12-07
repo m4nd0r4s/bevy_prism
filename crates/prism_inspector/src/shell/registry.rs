@@ -907,17 +907,27 @@ fn builtin(r: &mut PageRegistry) {
     r.add_page(
         page(Panel::Errors, "Errors", Group::Problems)
             .sub_title("Problems")
-            .list(list(
-                &["source", "owner", "message", "n"],
-                &[60.0, 110.0, 220.0],
-                crate::panels::LIST_ROWS,
-                panels::select_error,
-            ))
+            .list(ListSpec {
+                items: Some(ItemsSpec {
+                    id: "problems.list",
+                    pillar: Pillar::Tools,
+                    chips: panels::errors::list_chips,
+                    visible: 7,
+                    noun: "problems",
+                }),
+                ..list(
+                    &["source", "owner", "message", "n"],
+                    &[60.0, 110.0, 220.0],
+                    crate::panels::LIST_ROWS,
+                    panels::errors::select_row,
+                )
+            })
             .empty(
                 Icon::Success,
                 "No problems",
                 "Shaders, pipelines, GPU and jobs are being watched.",
-            ),
+            )
+            .on_ready(panels::errors::attach),
     );
     r.add_page(
         page(Panel::Vfx, "VFX", Group::Vfx)

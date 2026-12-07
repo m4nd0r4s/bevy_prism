@@ -429,13 +429,6 @@ pub(crate) fn select_texture(world: &mut World, row: u64) {
     }
 }
 
-pub(crate) fn select_error(world: &mut World, row: u64) {
-    let model = world.resource::<prism_inspector_core::InspectorModel>();
-    if (row as usize) < model.errors.len() {
-        world.write_message(InspectorUiCommand::SelectError(row as usize));
-    }
-}
-
 /// The page a list belongs to (the list's `ItemPicked` selects in that page's panel).
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct PageList(pub Panel);
@@ -460,6 +453,7 @@ fn on_item_picked(
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<InspectorUi>()
         .init_resource::<materials::MaterialsPanel>()
+        .init_resource::<errors::ProblemsPanel>()
         .add_observer(on_item_picked)
         .add_observer(materials::on_number)
         .add_observer(materials::on_vector)

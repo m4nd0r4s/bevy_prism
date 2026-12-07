@@ -45,7 +45,7 @@ pub use details::{
     CategorySpec, DetailsPanel, DetailsSpec, Filter, RowKey, RowSpec, spawn_details_panel,
 };
 pub use ellipsis::Ellipsis;
-pub use item_list::{ItemChip, ItemList, ItemPicked, ItemRow, spawn_item_list};
+pub use item_list::{HEADER, ItemChip, ItemList, ItemPicked, ItemRow, spawn_item_list};
 pub use keys::{CopyValue, KitField, PasteValue};
 pub use menu::{
     ContextMenu, MenuChosen, MenuEntry, MenuItem, MenuOrigin, MenuSpec, close_all, open_menu,
