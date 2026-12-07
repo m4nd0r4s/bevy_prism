@@ -119,7 +119,9 @@ pub(crate) fn shell_keys(
         .as_ref()
         .and_then(|f| f.get())
         .is_some_and(|e| editables.contains(e));
-    if shift && !ctrl && !cmd && !editing && keys.just_pressed(KeyCode::Slash) {
+    // (With the node canvas open `?` is the canvas's own shortcuts overlay.)
+    let canvas_has_it = ui.panel == crate::panels::Panel::Nodes && canvas_open;
+    if shift && !ctrl && !cmd && !editing && !canvas_has_it && keys.just_pressed(KeyCode::Slash) {
         out.write(InspectorUiCommand::Settings(true));
     }
 }

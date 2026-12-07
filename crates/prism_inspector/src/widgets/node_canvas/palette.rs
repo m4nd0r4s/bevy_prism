@@ -372,7 +372,7 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
         let chip = commands
             .spawn((
                 Text::new(if *name == "Favorites" {
-                    "\u{2606} Favorites".to_string()
+                    "Favorites".to_string()
                 } else {
                     name.to_string()
                 }),
@@ -589,7 +589,7 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
                 border_radius: BorderRadius::all(Val::Px(3.0)),
                 ..default()
             },
-            BackgroundColor(t.color(tokens::SCROLLBAR_THUMB)),
+            BackgroundColor(t.color_a(token::BORDER_STRONG, 0.9)),
             Pickable::IGNORE,
             ChildOf(track),
         ))
@@ -762,7 +762,7 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
                 height: Val::Px(28.0),
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(14.0),
+                column_gap: Val::Px(10.0),
                 padding: UiRect::horizontal(Val::Px(14.0)),
                 border: UiRect::top(Val::Px(1.0)),
                 ..default()
@@ -774,16 +774,16 @@ pub(super) fn spawn(commands: &mut Commands, theme: &InspectorFonts, parent: Ent
     for (key, what) in [
         ("\u{2191}\u{2193}", "navigate"),
         ("\u{23ce}", "add and connect"),
-        ("\u{21e7}\u{23ce}", "add and keep open"),
+        ("\u{21e7}\u{23ce}", "add, keep open"),
         ("Tab", "complete"),
-        ("\u{2606}", "favorite  Ctrl+D"),
+        ("^D", "favorite"),
     ] {
         let pair = commands
             .spawn((
                 Node {
                     align_items: AlignItems::Center,
                     column_gap: Val::Px(5.0),
-                    margin: if key == "\u{2606}" {
+                    margin: if key == "^D" {
                         UiRect::left(Val::Auto)
                     } else {
                         UiRect::ZERO

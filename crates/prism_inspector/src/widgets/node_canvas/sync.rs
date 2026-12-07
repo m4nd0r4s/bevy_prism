@@ -536,7 +536,8 @@ pub(crate) fn sync_canvas(
             if session.revision != a.rev0 {
                 let t0 = *a.t0.get_or_insert(now);
                 let t = (now - t0) / TIDY_SECS;
-                if t >= 1.0 || theme.reduce_motion {
+                // (A stalled clock cannot hold it: at most 120 frames.)
+                if t >= 1.0 || theme.reduce_motion || a.tick >= 120 {
                     c.sync.anim = None;
                 } else {
                     a.tick += 1;
@@ -789,9 +790,10 @@ pub(crate) fn sync_canvas(
         );
         if c.sync.frames_key.as_ref() != Some(&fkey) {
             c.sync.frames_key = Some(fkey);
-            for e in std::mem::take(&mut c.sync.frames) {
-                commands.entity(e).despawn();
-            }
+            // (They stay for one more frame, like a rebuilt node: Bevy draws a spawned box one
+            // frame late, and a frame that vanished for one frame blinked on every selection.)
+            let old = std::mem::take(&mut c.sync.frames);
+            c.sync.retired.extend(old);
             let mut groups = Vec::new();
             let mut spawned = Vec::new();
             for (i, g) in session.graph.groups.iter().enumerate() {

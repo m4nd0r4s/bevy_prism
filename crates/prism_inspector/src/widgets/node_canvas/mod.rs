@@ -392,6 +392,16 @@ impl NodeCanvas {
         });
     }
 
+    /// A Tidy or Straighten is moving the boxes.
+    pub fn animating(&self) -> bool {
+        self.sync.anim.is_some()
+    }
+
+    /// Frames the running move has drawn.
+    pub fn animation_frames(&self) -> u64 {
+        self.sync.anim.as_ref().map_or(0, |a| a.tick)
+    }
+
     /// Frames the whole graph on the next frame.
     pub fn request_frame_all(&mut self) {
         self.sync.frame_all = true;

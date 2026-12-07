@@ -210,7 +210,7 @@ example_iters() {  # name check
     material2d:1) echo 360;;
     particle_curves:1) echo 720;;
     vfx_inspector:1) echo 1500;;
-    graph_editor:1) echo 4800;;
+    graph_editor:1) echo 7000;;
     graph_basics:1) echo 1800;;
     physarum:*) echo 300;;
     storm_coast:*|firefly_meadow:*) echo 600;;

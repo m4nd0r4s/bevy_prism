@@ -551,10 +551,26 @@ fn the_quick_add_has_chips_favorites_and_stays_in_its_budget() {
         n
     };
     let closed = count(&mut ui);
-    open_palette(&mut ui, None);
+    // The frame that opens it: the whole UI frame (an upper bound of the popup's own cost).
+    let v2 = viewport(&ui);
+    let palette_e = ui.world().get::<NodeCanvas>(v2).unwrap().palette;
+    ui.world_mut()
+        .get_mut::<Palette>(palette_e)
+        .unwrap()
+        .open_at(PaletteRequest {
+            at: Vec2::new(900.0, 500.0),
+            view: Vec2::new(200.0, 160.0),
+            from: None,
+            ty: None,
+        });
+    let t = std::time::Instant::now();
+    ui.wait_frames(1);
+    let first_ms = t.elapsed().as_secs_f64() * 1000.0;
+    ui.wait_frames(3);
     type_in_palette(&mut ui, "mu");
     let open = count(&mut ui);
     assert_eq!(open, closed, "the pool is not spawned or despawned");
+    println!("QUICK_ADD entities {open}, opening frame {first_ms:.2} ms (whole UI frame)");
     assert!(open <= 150, "§7.1: at most 150 entities, {open}");
     // The chips narrow the list; the Right key switches them while the field is empty.
     type_in_palette(&mut ui, "");
@@ -682,6 +698,10 @@ fn entering_a_graph_adds_the_parent_to_the_breadcrumb_and_escape_returns() {
 static AUTHORED: &[(&str, &str)] = &[
     (CHAIN_PATH, CHAIN),
     (
+        "materials/lib/wet_grade.pgraph",
+        include_str!("../../bevy_prism/assets/materials/lib/wet_grade.pgraph"),
+    ),
+    (
         "materials/rock_graph.pgraph",
         include_str!("../../bevy_prism/assets/materials/rock_graph.pgraph"),
     ),
@@ -702,8 +722,8 @@ fn tidy_the_authored_graphs_leaves_no_overlap_and_reads_left_to_right() {
     let Some(mut ui) = workspace_rig("auth_resave", Vec2::new(1400.0, 860.0), 1.0, AUTHORED) else {
         return;
     };
-    open_nodes(&mut ui, 3);
-    for (path, _) in AUTHORED {
+    open_nodes(&mut ui, 4);
+    for (path, _) in AUTHORED.iter().filter(|(p, _)| !p.contains("/lib/")) {
         open_graph(&mut ui, path);
         open_workspace(&mut ui);
         ui.wait_frames(20);
@@ -736,5 +756,152 @@ fn tidy_the_authored_graphs_leaves_no_overlap_and_reads_left_to_right() {
             std::fs::write(&file, prism_nodes::write(&g)).expect("writes the graph");
             println!("RESAVED {}", file.display());
         }
+    }
+}
+
+// ---- the pictures --------------------------------------------------------------------------------
+
+static PICTURE_FILES: &[(&str, &str)] = &[
+    (CHAIN_PATH, CHAIN),
+    (
+        "materials/lib/wet_grade.pgraph",
+        include_str!("../../bevy_prism/assets/materials/lib/wet_grade.pgraph"),
+    ),
+    (
+        "materials/rock_graph.pgraph",
+        include_str!("../../bevy_prism/assets/materials/rock_graph.pgraph"),
+    ),
+];
+
+/// The rig's pictures of docs/ux/img/u8 (`rig_*`; the `real_*` ones are the `graph_editor`
+/// window's). Run:
+///
+///   cargo test -p prism_inspector --test node_authoring pictures -- --ignored --nocapture
+#[test]
+#[ignore = "writes the pictures of docs/ux/img/u8"]
+fn pictures() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/ux/img/u8");
+    std::fs::create_dir_all(&dir).expect("the folder");
+    let save = |ui: &mut UiDriver, name: &str| {
+        ui.world_mut()
+            .resource_scope(|w, mut t: Mut<prism_inspector::widgets::kit::Toasts>| {
+                let mut c = w.commands();
+                t.clear(&mut c);
+            });
+        ui.wait_frames(8);
+        let p = dir.join(format!("rig_{name}.png"));
+        ui.snapshot().save_png(&p).expect("writes");
+        println!("SHOT {}", p.display());
+    };
+    let home = |ui: &mut UiDriver| {
+        with_canvas(ui, |c| c.request_frame_all());
+        ui.wait_frames(10);
+    };
+    let Some(mut ui) = workspace_rig(
+        "auth_pictures",
+        Vec2::new(1600.0, 1000.0),
+        1.0,
+        PICTURE_FILES,
+    ) else {
+        return;
+    };
+    open_nodes(&mut ui, 3);
+    open_graph(&mut ui, CHAIN_PATH);
+    open_workspace(&mut ui);
+    ui.wait_frames(30);
+    home(&mut ui);
+    // Group, note, mute and a Time node for the dropped wire.
+    ui.world_mut().write_message(NodesPanelCommand::Group {
+        nodes: vec!["sample".into(), "blend".into()],
+        title: "Albedo".into(),
+    });
+    ui.world_mut().write_message(NodesPanelCommand::SetGroup {
+        index: 0,
+        title: None,
+        color: Some(Some("#e0a43a".into())),
+    });
+    let at = graph(&ui).node("blend").unwrap().at;
+    ui.world_mut().write_message(NodesPanelCommand::AddComment {
+        at: (at.0 + 232.0, at.1 - 170.0),
+        size: (208.0, 96.0),
+        text: "Compare\nThe overlay darkens the bricks. Press M on a node to mute it.".into(),
+    });
+    ui.world_mut().write_message(NodesPanelCommand::SetMute {
+        nodes: vec!["normal".into()],
+        mute: true,
+    });
+    ui.world_mut().write_message(NodesPanelCommand::AddOp {
+        op: Op::Time,
+        label: None,
+        at: (-300.0, 520.0),
+    });
+    ui.wait_frames(10);
+    home(&mut ui);
+    ui.world_mut()
+        .write_message(NodesPanelCommand::SelectGroup { index: Some(0) });
+    ui.wait_frames(6);
+    save(&mut ui, "group-note-mute");
+    select(&mut ui, &["normal"]);
+    ui.wait_frames(10);
+    save(&mut ui, "inspector-header");
+    // The quick-add from the Time node's output.
+    let time = graph(&ui)
+        .nodes
+        .iter()
+        .find(|n| n.op == Op::Time)
+        .unwrap()
+        .id
+        .clone();
+    open_palette(&mut ui, Some((Source::new(&time, "out"), Ty::F32)));
+    type_in_palette(&mut ui, "lerp");
+    save(&mut ui, "quick-add");
+    ui.key(KeyCode::Escape);
+    ui.wait_frames(4);
+    // The docs popup and the shortcuts.
+    select(&mut ui, &["blend"]);
+    ui.key(KeyCode::F1);
+    ui.wait_frames(6);
+    save(&mut ui, "docs");
+    ui.key(KeyCode::Escape);
+    ui.wait_frames(4);
+    ui.key_with(KeyCode::Slash, &[KeyCode::ShiftLeft]);
+    ui.wait_frames(6);
+    save(&mut ui, "shortcuts");
+    ui.key(KeyCode::Escape);
+    ui.wait_frames(4);
+    // Tidy of the texture chain and the rock, before and after.
+    for (path, name, scramble) in [
+        (CHAIN_PATH, "tidy-texture-chain", true),
+        ("materials/rock_graph.pgraph", "tidy-rock", false),
+    ] {
+        open_graph(&mut ui, path);
+        ui.wait_frames(30);
+        if scramble {
+            let moves: Vec<(String, (f32, f32))> = graph(&ui)
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    (
+                        n.id.clone(),
+                        (
+                            40.0 + (i % 4) as f32 * 120.0,
+                            30.0 + (i / 2) as f32 * 120.0 + (i % 2) as f32 * 40.0,
+                        ),
+                    )
+                })
+                .collect();
+            ui.world_mut().write_message(NodesPanelCommand::Move {
+                nodes: moves,
+                is_final: true,
+            });
+            ui.wait_frames(6);
+        }
+        home(&mut ui);
+        save(&mut ui, &format!("{name}_before"));
+        with_canvas(&mut ui, |c| c.tidy_request = Some(false));
+        ui.wait_frames(60);
+        home(&mut ui);
+        save(&mut ui, &format!("{name}_after"));
     }
 }

@@ -1623,6 +1623,8 @@ fn build(s: &mut EditorScript) {
     // the quick-add only.
     u7_workspace(&mut add);
     u7_pictures(&mut add);
+    // 7d. The authoring flow (session U8): Tidy, quick-add v2, mute, groups, notes, docs.
+    u8_authoring(&mut add);
     // 8. Esc closes the workspace.
     add(
         8,
@@ -2049,6 +2051,467 @@ const U7_BROKEN: &str = r#"Graph(
 /// The pictures of the workspace (`PRISM_INSPECTOR_SHOTS=<folder>`): the texture chain of the
 /// mockup, the inspector on a node, on the graph and on a wire, a blackboard row in the air, the
 /// main preview with a pinned node, the drawer with a problem, the peek and a narrow window.
+/// Session U8: the authoring flow in a real window, with real keys where a key is the point.
+/// Writes the `u8-*` pictures when `PRISM_INSPECTOR_SHOTS` is set.
+fn open_from_file(w: &mut World, path: &str) {
+    let root = std::env::var("BEVY_ASSET_ROOT").unwrap_or_else(|_| ".".into());
+    let file = std::path::Path::new(&root).join("assets").join(path);
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    let g = prism_nodes::parse(&text).expect("the graph parses");
+    w.write_message(NodesPanelCommand::OpenGraph { path: path.into(), graph: Box::new(g) });
+}
+
+fn u8_authoring(add: &mut dyn FnMut(u32, Step)) {
+    use bevy_prism::inspector::widgets::node_canvas::palette::PaletteRequest;
+    use bevy_prism::inspector_core::graph::Source;
+    let view_home = |w: &mut World| {
+        let v = viewport(w).unwrap();
+        if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+            c.request_frame_all();
+        }
+    };
+    // The rock, as authored, then Tidy.
+    add(
+        4,
+        Box::new(move |w| {
+            open_from_file(w, ROCK);
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(PreviewCommand::SetContinuous(true));
+        }),
+    );
+    add(
+        150,
+        Box::new(move |w| {
+            clear_toasts(w);
+            view_home(w);
+        }),
+    );
+    // (250: the move takes 220 ms of real time, however fast the frames are.)
+    add(
+        250,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u8-tidy-before-rock");
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.tidy_request = Some(false);
+            }
+        }),
+    );
+    // Mid-animation and at the end.
+    add(
+        100,
+        Box::new(move |w| {
+            clear_toasts(w);
+            let (n, overlaps) = {
+                let v = viewport(w).unwrap();
+                let c = w.get::<NodeCanvas>(v).unwrap();
+                let mut overlaps = 0;
+                for (i, a) in c.boxes.iter().enumerate() {
+                    for b in &c.boxes[i + 1..] {
+                        let o = a.rect(false).intersect(b.rect(false));
+                        if !o.is_empty() && o.width() * o.height() > 1.0 {
+                            overlaps += 1;
+                        }
+                    }
+                }
+                (c.boxes.len(), overlaps)
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    n > 60 && overlaps == 0,
+                    format!("Tidy leaves the rock's {n} nodes with no overlap ({overlaps})"),
+                );
+            });
+            view_home(w);
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "u8-tidy-after-rock");
+            // One undo step puts the authored layout back.
+            w.write_message(NodesPanelCommand::Undo);
+        }),
+    );
+    // The texture chain: scrambled, then Tidy.
+    add(
+        4,
+        Box::new(move |w| {
+            open_from_file(w, CHAIN);
+        }),
+    );
+    add(
+        150,
+        Box::new(move |w| {
+            clear_toasts(w);
+            let nodes: Vec<(String, (f32, f32))> = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        (
+                            n.id.clone(),
+                            (
+                                40.0 + (i % 4) as f32 * 120.0,
+                                30.0 + (i / 2) as f32 * 120.0 + (i % 2) as f32 * 40.0,
+                            ),
+                        )
+                    })
+                    .collect()
+            };
+            w.write_message(NodesPanelCommand::Move { nodes, is_final: true });
+        }),
+    );
+    add(
+        20,
+        Box::new(move |w| {
+            view_home(w);
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u8-tidy-before-chain");
+            // Shift + T, the key: Shift goes down in this step, T in the next.
+            key(w, KeyCode::ShiftLeft, Key::Shift, ButtonState::Pressed);
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            tap(w, KeyCode::KeyT, Key::Character("T".into()));
+        }),
+    );
+    add(
+        300,
+        Box::new(|w| {
+            key(w, KeyCode::ShiftLeft, Key::Shift, ButtonState::Released);
+        }),
+    );
+    add(
+        4,
+        Box::new(move |w| {
+            let last = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| s.history_labels().0.last().cloned());
+            let tidied = last.as_deref().is_some_and(|l| l.starts_with("Tidy"));
+            let (moved, worst) = {
+                let v = viewport(w).unwrap();
+                let c = w.get::<NodeCanvas>(v).unwrap();
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                let worst = c
+                    .boxes
+                    .iter()
+                    .filter_map(|b| {
+                        g.node(&b.id).map(|n| (b.pos - Vec2::new(n.at.0, n.at.1)).length())
+                    })
+                    .fold(0.0_f32, f32::max);
+                (worst < 0.5, worst)
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    tidied && moved,
+                    format!(
+                        "Shift+T tidied the chain (one step) and the boxes are where the model put them (tidied {tidied}, worst {worst}, last step {last:?})"
+                    ),
+                );
+            });
+            view_home(w);
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "u8-tidy-after-chain");
+        }),
+    );
+    // Group, note, mute, then the quick-add with a dropped wire.
+    add(
+        8,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Group {
+                nodes: vec!["sample".into(), "blend".into()],
+                title: "Albedo".into(),
+            });
+            w.write_message(NodesPanelCommand::SetGroup {
+                index: 0,
+                title: None,
+                color: Some(Some("#e0a43a".into())),
+            });
+            let at = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.node("blend").map_or((0.0, 0.0), |n| n.at)
+            };
+            w.write_message(NodesPanelCommand::AddComment {
+                at: (at.0 + 232.0, at.1 - 170.0),
+                size: (208.0, 96.0),
+                text: "Compare\nThe overlay darkens the bricks. Press M on a node to mute it and compare.".into(),
+            });
+            w.write_message(NodesPanelCommand::SetMute {
+                nodes: vec!["normal".into()],
+                mute: true,
+            });
+            w.write_message(NodesPanelCommand::AddOp {
+                op: prism_nodes::Op::Time,
+                label: None,
+                at: (-300.0, 520.0),
+            });
+        }),
+    );
+    add(
+        30,
+        Box::new(move |w| {
+            let ok = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.node("normal").is_some_and(|n| n.mute)
+                    && g.groups.iter().any(|x| x.title == "Albedo")
+                    && g.comments.iter().any(|x| x.text.starts_with("Compare"))
+            };
+            with_script(w, |s, _| {
+                s.ok(ok, "a muted node, a group and a note were authored");
+            });
+            view_home(w);
+            // The group selected shows its color dots.
+            let albedo = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| s.graph.groups.iter().position(|g| g.title == "Albedo"));
+            w.write_message(NodesPanelCommand::SelectGroup { index: albedo });
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u8-group-note-mute");
+            w.write_message(NodesPanelCommand::Select {
+                nodes: vec!["normal".into()],
+                extend: false,
+            });
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            shot(w, "u8-inspector-header");
+            // The quick-add, from the Time node's output, the way a dropped wire opens it.
+            let time = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.nodes.iter().find(|n| n.op == prism_nodes::Op::Time).map(|n| n.id.clone())
+            };
+            let v = viewport(w).unwrap();
+            let palette = w.get::<NodeCanvas>(v).unwrap().palette;
+            if let (Some(time), Some(mut p)) = (time, w.get_mut::<Palette>(palette)) {
+                p.open_at(PaletteRequest {
+                    at: Vec2::new(-80.0, 520.0),
+                    view: Vec2::new(60.0, 280.0),
+                    from: Some(Source::new(&time, "out")),
+                    ty: Some(prism_nodes::Ty::F32),
+                });
+            }
+        }),
+    );
+    add(
+        8,
+        Box::new(|w| {
+            type_in_palette(w, "lerp");
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            let (ok, why) = {
+                let mut q = w.query::<&Palette>();
+                let p = q.iter(w).next().unwrap();
+                (
+                    p.picked().is_some_and(|i| i.key == "op:Mix")
+                        && p.picked_hit().is_some_and(|h| h.connects.as_deref() == Some("t")),
+                    p.picked().map(|i| i.key.clone()),
+                )
+            };
+            with_script(w, |s, _| {
+                s.ok(ok, format!("lerp finds Mix and it connects to t ({why:?})"));
+            });
+            shot(w, "u8-quick-add");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            tap(w, KeyCode::Enter, Key::Enter);
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let ok = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.nodes.iter().any(|n| {
+                    n.op == prism_nodes::Op::Mix
+                        && matches!(n.inputs.get("t").map(|p| &p.wire), Some(Wire::From(..)))
+                })
+            };
+            with_script(w, |s, _| {
+                s.ok(ok, "Enter added a Mix with the Time wire on its t");
+            });
+            // A typed number: `0.5` is a Const.
+            let v = viewport(w).unwrap();
+            let palette = w.get::<NodeCanvas>(v).unwrap().palette;
+            if let Some(mut p) = w.get_mut::<Palette>(palette) {
+                p.open_at(PaletteRequest {
+                    at: Vec2::new(-80.0, 700.0),
+                    view: Vec2::new(60.0, 280.0),
+                    from: None,
+                    ty: None,
+                });
+            }
+        }),
+    );
+    add(
+        8,
+        Box::new(|w| {
+            type_in_palette(w, "0.5");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            tap(w, KeyCode::Enter, Key::Enter);
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let ok = {
+                let g = &w.resource::<GraphEditor>().current().unwrap().graph;
+                g.nodes.iter().any(|n| n.op == prism_nodes::Op::Const(Lit::F32(0.5)))
+            };
+            with_script(w, |s, _| {
+                s.ok(ok, "typing 0.5 made a Const");
+            });
+            // F1 on the selected node, then `?`.
+            tap(w, KeyCode::F1, Key::F1);
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let open = {
+                let v = viewport(w).unwrap();
+                w.get::<NodeCanvas>(v).is_some_and(|c| c.docs_shown)
+            };
+            with_script(w, |s, _| {
+                s.ok(open, "F1 opened the documentation");
+            });
+            shot(w, "u8-docs");
+            tap(w, KeyCode::Escape, Key::Escape);
+        }),
+    );
+    add(
+        10,
+        Box::new(|w| {
+            key(w, KeyCode::ShiftLeft, Key::Shift, ButtonState::Pressed);
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            tap(w, KeyCode::Slash, Key::Character("?".into()));
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            key(w, KeyCode::ShiftLeft, Key::Shift, ButtonState::Released);
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let open = {
+                let v = viewport(w).unwrap();
+                w.get::<NodeCanvas>(v).is_some_and(|c| c.shortcuts_open)
+            };
+            with_script(w, |s, _| {
+                s.ok(open, "? opened the shortcuts overlay");
+            });
+            shot(w, "u8-shortcuts");
+            tap(w, KeyCode::Escape, Key::Escape);
+        }),
+    );
+    // A problem with a Fix button: a swizzle mask that mixes the two sets.
+    add(
+        10,
+        Box::new(|w| {
+            let g = prism_nodes::parse(U8_SWIZZLE).expect("parses");
+            w.write_message(NodesPanelCommand::OpenGraph {
+                path: "materials/graph_preview/texture_chain.pgraph".into(),
+                graph: Box::new(g),
+            });
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            clear_toasts(w);
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.set_view(1.0, Vec2::new(120.0, 60.0));
+            }
+            w.write_message(NodesPanelCommand::Select { nodes: vec!["bad".into()], extend: false });
+            w.write_message(NodesUiCommand::DrawerTab(
+                bevy_prism::inspector::panels::nodes::WsDrawerTab::Problems,
+            ));
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "u8-fix-button");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            // The fix button's command is the one the drawer sends.
+            w.write_message(NodesPanelCommand::SetOp {
+                node: "bad".into(),
+                op: prism_nodes::Op::Swizzle("xy".into()),
+            });
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            let fixed = {
+                let s = w.resource::<GraphEditor>().current().unwrap();
+                s.diagnostics.iter().all(|d| d.node.as_deref() != Some("bad"))
+            };
+            with_script(w, |s, _| {
+                s.ok(fixed, "Fix: use xy clears the swizzle problem");
+            });
+            w.write_message(PreviewCommand::SetContinuous(false));
+        }),
+    );
+}
+
+const U8_SWIZZLE: &str = r#"Graph(
+    version: 1, kind: Surface, contract: "surface@1", name: "u8_swizzle", host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [Param(name: "tint", ty: Color, default: Rgba(0.8, 0.4, 0.2, 1.0))],
+    nodes: [
+        (id: "tint", op: Property("tint"), at: (0, 40)),
+        (id: "rgb", op: Swizzle("rgb"), in: (v: From("tint", "rgba")), at: (264, 40)),
+        (id: "bad", op: Swizzle("xg"), in: (v: From("rgb")), at: (528, 40)),
+        (id: "out", op: SurfaceOutput, in: (base_color: From("rgb"), roughness: From("bad")), at: (792, 0)),
+    ],
+)
+"#;
+
 fn u7_pictures(add: &mut dyn FnMut(u32, Step)) {
     use bevy_prism::inspector::panels::nodes::blackboard::BlackboardRow;
     use bevy_prism::inspector::panels::nodes::{InspectorTab, WsDrawerTab};
