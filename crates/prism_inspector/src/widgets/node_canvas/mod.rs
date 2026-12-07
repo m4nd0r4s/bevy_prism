@@ -47,6 +47,7 @@ pub mod hover;
 pub mod keymap;
 pub mod minimap;
 pub mod node;
+pub mod overlays;
 pub mod palette;
 mod sync;
 pub mod views;
@@ -259,8 +260,15 @@ pub struct NodeCanvas {
     pub docs_request: Option<String>,
     /// The shortcuts overlay is open (`?`).
     pub shortcuts_open: bool,
+    /// Enter this subgraph (a double click on its node, `Tab` on it).
+    pub enter_request: Option<String>,
     /// The documentation of a quick-add entry to show (`F1` in the popup).
     pub(crate) docs_card: Option<palette::DocCard>,
+    /// The docs popup is shown / asked to close.
+    pub(crate) docs_shown: bool,
+    pub(crate) docs_close: bool,
+    /// The rename box, the docs popup and the shortcuts overlay (spawned with the canvas).
+    pub(crate) overlays: Option<overlays::Overlays>,
     pub(crate) press: Option<Press>,
     pub(crate) dragged: bool,
     pub(crate) space: Option<bool>,
@@ -572,6 +580,7 @@ pub fn spawn_node_canvas(
         ))
         .id();
     let palette = palette::spawn(commands, fonts, viewport);
+    let overlays = overlays::spawn(commands, fonts, viewport);
     commands.entity(viewport).insert(NodeCanvas {
         zoom: 1.0,
         offset: Vec2::new(40.0, 40.0),
@@ -604,7 +613,11 @@ pub fn spawn_node_canvas(
         rename_request: None,
         docs_request: None,
         shortcuts_open: false,
+        enter_request: None,
         docs_card: None,
+        docs_shown: false,
+        docs_close: false,
+        overlays: Some(overlays),
         press: None,
         dragged: false,
         space: None,
@@ -639,6 +652,7 @@ pub(crate) fn build(app: &mut App) {
                 minimap::sync_minimap,
                 hover::sync_tooltip,
                 palette::sync_palette,
+                overlays::sync_overlays_cards,
                 controls::sync_controls,
             )
                 .chain()
@@ -652,6 +666,8 @@ pub(crate) fn build(app: &mut App) {
                 gesture::canvas_requests,
                 gesture::pinch,
                 palette::palette_keys,
+                overlays::rename_keys,
+                overlays::card_keys,
                 views::animate_view.run_if(views::moving),
             )
                 .chain(),

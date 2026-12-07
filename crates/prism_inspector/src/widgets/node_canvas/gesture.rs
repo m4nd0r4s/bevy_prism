@@ -245,6 +245,64 @@ pub(super) fn on_click(
                 c.press = None;
                 return;
             }
+            // A double click edits where it lands: a node's title is renamed (a subgraph node is
+            // entered), a group's title and a note's text are edited in place.
+            if ev.count >= 2 {
+                let at = c.to_canvas(view);
+                match hit_at(&c, view) {
+                    Hit::Node(n) => {
+                        let b = &c.boxes[n];
+                        let id = b.id.clone();
+                        let sub = editor.current().and_then(|s| match &s.graph.node(&id)?.op {
+                            prism_nodes::Op::Subgraph(p) => Some(p.clone()),
+                            _ => None,
+                        });
+                        if let Some(path) = sub {
+                            c.enter_request = Some(path);
+                            c.press = None;
+                            return;
+                        }
+                        if at.y - b.pos.y <= geom::HEADER_H && !b.reroute {
+                            c.rename_request = Some(RenameTarget::Node(id));
+                            c.press = None;
+                            return;
+                        }
+                    }
+                    Hit::Group(i) => {
+                        let index = c.groups[i].index;
+                        c.rename_request = Some(RenameTarget::Group(index));
+                        c.press = None;
+                        return;
+                    }
+                    Hit::Comment(i) => {
+                        c.rename_request = Some(RenameTarget::Note(i));
+                        c.press = None;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            // A click on a color dot of the selected group's title bar sets its color.
+            if let Some(session) = editor.current()
+                && let Some(sel) = session.selection.group
+                && let Some(f) = c.groups.iter().find(|f| f.index == sel)
+            {
+                let at = c.to_canvas(view);
+                if let Some(k) = geom::group_dot_rects(f.rect)
+                    .iter()
+                    .position(|r| r.contains(at))
+                {
+                    out.write(NodesPanelCommand::SetGroup {
+                        index: sel,
+                        title: None,
+                        color: Some(Some(
+                            prism_inspector_core::graph::GROUP_COLORS[k].1.to_string(),
+                        )),
+                    });
+                    c.press = None;
+                    return;
+                }
+            }
             // `Alt` + click on a port detaches its wires (one undo step).
             if alt(&keys)
                 && let Some(p) = c.press.clone()

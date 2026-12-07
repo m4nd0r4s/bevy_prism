@@ -204,6 +204,28 @@ fn spawn_group(
             ChildOf(root),
         ))
         .id();
+    if selected {
+        // The six color dots of §4.7, on the title bar; the group's own color has a ring.
+        let frame = Rect::from_corners(Vec2::ZERO, Vec2::new(r.width(), r.height()));
+        for (k, dot) in geom::group_dot_rects(frame).iter().enumerate() {
+            let hex = prism_inspector_core::graph::GROUP_COLORS[k].1;
+            let [cr, cg, cb] = prism_nodes::edit::parse_hex_color(hex).unwrap_or([128; 3]);
+            let own = g.color.as_deref() == Some(hex);
+            commands.spawn((
+                Node {
+                    width: Val::Px(12.0),
+                    height: Val::Px(12.0),
+                    border: UiRect::all(Val::Px(if own { 2.0 } else { 0.0 })),
+                    border_radius: BorderRadius::all(Val::Px(6.0)),
+                    ..abs(dot.min.x - 1.0, dot.min.y - 1.0)
+                },
+                BackgroundColor(Color::from(bevy::color::Srgba::rgb_u8(cr, cg, cb))),
+                BorderColor::all(Color::WHITE),
+                Pickable::IGNORE,
+                ChildOf(root),
+            ));
+        }
+    }
     commands.spawn((
         Text::new(g.title.clone()),
         font(theme, TextRole::BodyStrong),
@@ -880,7 +902,13 @@ pub(crate) fn sync_canvas(
                 // or all of them with "show data flow": free on the CPU (the shader reads
                 // `globals.time`), at most 120 at once, and still under `reduce_motion`.
                 let animated = c.flow_all || session.animated.contains(&w.from.node);
-                let look = if !animated {
+                // A wire into or out of a muted node is dashed (§4.3): the value only passes.
+                let muted = [&w.from.node, &w.to.node]
+                    .iter()
+                    .any(|n| session.graph.node(n).is_some_and(|n| n.mute));
+                let look = if muted {
+                    WireLook::Dashed
+                } else if !animated {
                     WireLook::Solid
                 } else if theme.reduce_motion || flowing >= MAX_FLOWING {
                     WireLook::Dashed

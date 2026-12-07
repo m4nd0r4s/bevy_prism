@@ -279,7 +279,7 @@ pub enum Hit {
 }
 
 /// Space between a group's nodes and its frame.
-pub const GROUP_PAD: f32 = 18.0;
+pub const GROUP_PAD: f32 = 16.0;
 /// Height of a group's title bar (above the frame's nodes).
 pub const GROUP_TITLE_H: f32 = 24.0;
 /// Side of a sticky note's resize corner.
@@ -298,6 +298,16 @@ pub fn group_rect(nodes: &[NodeBox], members: &[String], collapsed: bool) -> Opt
 /// The title bar of a group frame `r`.
 pub fn group_title_rect(r: Rect) -> Rect {
     Rect::from_corners(r.min, Vec2::new(r.max.x, r.min.y + GROUP_TITLE_H))
+}
+
+/// The six color dots on the title bar of a selected group frame `r` (canvas units), left to right
+/// (§4.7): each 12 px, 6 px apart, 10 px from the right edge.
+pub fn group_dot_rects(r: Rect) -> [Rect; 6] {
+    let top = r.min.y + (GROUP_TITLE_H - 12.0) * 0.5;
+    std::array::from_fn(|i| {
+        let right = r.max.x - 10.0 - (5 - i) as f32 * 18.0;
+        Rect::from_corners(Vec2::new(right - 12.0, top), Vec2::new(right, top + 12.0))
+    })
 }
 
 /// The resize corner of a note `r`.

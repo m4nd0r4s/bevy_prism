@@ -195,6 +195,8 @@ pub(super) struct NodeInfo {
     /// The library's `///` text for a library function (the tooltip of the title bar).
     pub description: Option<String>,
     pub selected: bool,
+    /// Muted (bypassed, §4.2): a hatched header, a veiled body.
+    pub muted: bool,
     /// 0 clean, 1 warning, 2 error.
     pub diag: u8,
     pub inputs: Vec<InRow>,
@@ -684,6 +686,7 @@ pub(super) fn describe(
             _ => None,
         },
         selected,
+        muted: node.mute,
         diag,
         inputs: info_in,
         outputs: info_out,
@@ -703,6 +706,43 @@ pub(super) fn describe(
 /// The canvas's text: the density does not scale it (the canvas has its own zoom).
 fn font(theme: &PrismTheme, role: TextRole) -> TextFont {
     theme.text_fixed(role)
+}
+
+/// The hatched header of a muted node: a diagonal stripe of `fill` and a darker one, every 6 px,
+/// then the body (no fill). A gradient with hard stops on the box itself, no entity of its own.
+fn muted_header(theme: &PrismTheme, fill: Color) -> BackgroundGradient {
+    use bevy::color::Mix;
+    let dark = fill.mix(&theme.color(&token::NODE_BODY), 0.55);
+    // The gradient runs to the bottom right: its length is the diagonal projection of the box.
+    let len = (NODE_W + geom::HEADER_H) * std::f32::consts::FRAC_1_SQRT_2 + 8.0;
+    let mut stops: Vec<ColorStop> = Vec::new();
+    let mut at = 0.0;
+    let mut k = 0;
+    while at < len {
+        let c = if k % 2 == 0 { fill } else { dark };
+        stops.push(ColorStop::px(c, at));
+        stops.push(ColorStop::px(c, at + 6.0));
+        at += 6.0;
+        k += 1;
+    }
+    let hatch = LinearGradient {
+        angle: std::f32::consts::FRAC_PI_4 * 3.0,
+        stops,
+        color_space: InterpolationColorSpace::Srgba,
+    };
+    // Under the header only: a second gradient clips the hatch to its 28 px by painting the body
+    // over it from there on.
+    let body = LinearGradient {
+        angle: LinearGradient::TO_BOTTOM,
+        stops: vec![
+            ColorStop::px(Color::NONE, 0.0),
+            ColorStop::px(Color::NONE, geom::HEADER_H - BORDER),
+            ColorStop::px(theme.color(&token::NODE_BODY), geom::HEADER_H - BORDER),
+            ColorStop::px(theme.color(&token::NODE_BODY), 1000.0),
+        ],
+        color_space: InterpolationColorSpace::Srgba,
+    };
+    BackgroundGradient(vec![hatch.into(), body.into()])
 }
 
 /// A node header's fill: the category color at about 36% over `surface.high` (§4.2).
@@ -1087,13 +1127,43 @@ pub(super) fn spawn_node(
             ],
             color_space: InterpolationColorSpace::Srgba,
         }));
+    if info.muted {
+        // A muted node must be unmistakable (§4.2): the header is hatched, in diagonal stripes of
+        // the category color and a darker one; the body is veiled below.
+        commands.entity(root).insert(muted_header(theme, fill));
+        let veil = theme.color(&token::SURFACE_CANVAS).with_alpha(0.45);
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-BORDER),
+                right: Val::Px(-BORDER),
+                top: Val::Px(geom::HEADER_H - BORDER),
+                bottom: Val::Px(-BORDER),
+                border_radius: BorderRadius::bottom(Val::Px(8.0)),
+                ..default()
+            },
+            BackgroundColor(veil),
+            ZIndex(3),
+            Pickable::IGNORE,
+            ChildOf(root),
+            Name::new("muted veil"),
+        ));
+    }
     let header = root;
     // The category icon (the category color, lightened) and the title.
     commands.spawn((
         theme.fonts.icon_text(
-            info.category.icon,
+            if info.muted {
+                Icon::Mute
+            } else {
+                info.category.icon
+            },
             14.0,
-            cat_color.mix_toward(Color::WHITE, 0.2),
+            if info.muted {
+                theme.color(&token::NODE_ICON_MUTED)
+            } else {
+                cat_color.mix_toward(Color::WHITE, 0.2)
+            },
         ),
         Node {
             position_type: PositionType::Absolute,
