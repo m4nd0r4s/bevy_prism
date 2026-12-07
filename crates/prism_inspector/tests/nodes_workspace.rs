@@ -11,7 +11,7 @@ use bevy::input::keyboard::KeyCode;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ValueChange};
 use common::workspace::*;
-use prism_inspector::panels::nodes::{NodesUi, WsDrawerTab};
+use prism_inspector::panels::nodes::{NodesUi, NodesUiCommand, WsDrawerTab};
 use prism_inspector::testing::UiDriver;
 use prism_inspector::widgets::NodeCanvas;
 use prism_inspector::widgets::node_canvas::controls::NodeControl;
@@ -756,6 +756,164 @@ fn the_toolbar_saves_undoes_pauses_and_toggles_the_view() {
     ui.wait_frames(3);
     assert!(!ui.world().resource::<NodesUi>().canvas_open);
     let _ = Activate { entity: root };
+}
+
+// ---- every node is drawn ------------------------------------------------------------------------
+
+/// The ids of the nodes that have a box entity now, with the box's rectangle on the screen.
+fn drawn_nodes(ui: &mut UiDriver) -> Vec<(String, Rect)> {
+    let ids: Vec<(Entity, String)> = {
+        let w = ui.world_mut();
+        let mut q = w.query::<(Entity, &prism_inspector::widgets::node_canvas::NodeView)>();
+        q.iter(w).map(|(e, n)| (e, n.id.clone())).collect()
+    };
+    let mut out = Vec::new();
+    for (e, id) in ids {
+        let hidden = ui
+            .world()
+            .get::<Visibility>(e)
+            .is_some_and(|v| *v == Visibility::Hidden);
+        let r = ui.rect_of(e);
+        if !hidden && r.width() > 1.0 && r.height() > 1.0 {
+            out.push((id, r));
+        }
+    }
+    out
+}
+
+/// Every node of the texture chain is a box on the screen, inside the canvas, with a margin: at the
+/// first open (no saved view: the graph is fitted), when each one is the selection, and after the
+/// canvas was closed and opened again.
+#[test]
+fn every_node_of_the_texture_chain_is_drawn_inside_the_canvas_at_fit() {
+    let Some(mut ui) = rig("ws_every_node") else {
+        return;
+    };
+    open_nodes(&mut ui, 3);
+    open_graph(&mut ui, CHAIN_PATH);
+    let all: Vec<String> = graph(&ui).nodes.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(all.len(), 13);
+    let check = |ui: &mut UiDriver, what: &str| {
+        ui.wait_frames(12);
+        let c = canvas_rect(ui);
+        let drawn = drawn_nodes(ui);
+        for id in &all {
+            let Some((_, r)) = drawn.iter().find(|(d, _)| d == id) else {
+                panic!(
+                    "{what}: node `{id}` is not drawn (drawn: {:?})",
+                    drawn.iter().map(|d| &d.0).collect::<Vec<_>>()
+                );
+            };
+            assert!(
+                r.min.x >= c.min.x + 8.0
+                    && r.min.y >= c.min.y + 8.0
+                    && r.max.x <= c.max.x - 8.0
+                    && r.max.y <= c.max.y - 8.0,
+                "{what}: node `{id}` at {r:?} is not inside the canvas {c:?} with a margin"
+            );
+        }
+    };
+    open_workspace(&mut ui);
+    check(&mut ui, "first open");
+    // The fit fills the canvas: the graph is not a speck in the middle.
+    {
+        let v = ui
+            .world()
+            .resource::<NodesUi>()
+            .overlay
+            .unwrap()
+            .canvas
+            .viewport;
+        let c = ui.world().get::<NodeCanvas>(v).unwrap();
+        let b =
+            prism_inspector::widgets::node_canvas::geom::bounds_of(c.boxes.iter(), false).unwrap();
+        let fills = (b.size() * c.zoom).max_element() / c.size.min_element().max(1.0);
+        assert!(
+            fills > 0.7,
+            "the fit leaves the graph at {fills:.2} of the canvas (zoom {})",
+            c.zoom
+        );
+    }
+    // Each node as the selection (its inline values become live controls).
+    for id in &all {
+        select(&mut ui, &[id]);
+        check(&mut ui, &format!("`{id}` selected"));
+    }
+    // Home fits the graph again after the view was somewhere else.
+    {
+        let v = ui
+            .world()
+            .resource::<NodesUi>()
+            .overlay
+            .unwrap()
+            .canvas
+            .viewport;
+        let fit = ui.world().get::<NodeCanvas>(v).unwrap().zoom;
+        let mut c = ui.world_mut().get_mut::<NodeCanvas>(v).unwrap();
+        c.set_view(0.3, Vec2::new(300.0, 200.0));
+        c.request_frame_all();
+        ui.wait_frames(10);
+        let c = ui.world().get::<NodeCanvas>(v).unwrap();
+        assert!(
+            (c.zoom - fit).abs() < 0.01,
+            "Home gave {} and the first fit was {fit}",
+            c.zoom
+        );
+    }
+    check(&mut ui, "after Home");
+    // A switch back.
+    ui.world_mut().write_message(NodesUiCommand::CloseCanvas);
+    ui.wait_frames(20);
+    ui.world_mut().write_message(NodesUiCommand::OpenCanvas);
+    ui.wait_frames(20);
+    check(&mut ui, "after a switch back");
+    select(&mut ui, &["lum"]);
+    check(&mut ui, "`lum` selected after a switch back");
+}
+
+/// The nodes whose box is not on the screen: the pixel just inside the left edge of the body is the
+/// canvas's own colour (a node's body is lighter).
+fn nodes_missing_in_pixels(ui: &mut UiDriver, scale: f32) -> Vec<String> {
+    let rects = drawn_nodes(ui);
+    let img = ui.snapshot();
+    let at = |x: f32, y: f32| {
+        let (x, y) = ((x * scale) as usize, (y * scale) as usize);
+        let i = (y * img.width as usize + x) * 4;
+        [img.data[i], img.data[i + 1], img.data[i + 2]]
+    };
+    let c = canvas_rect(ui);
+    let bg = at(c.max.x - 40.0, c.max.y - 40.0);
+    rects
+        .iter()
+        .filter(|(_, r)| at(r.min.x + 4.0, r.min.y + r.height() * 0.5) == bg)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+#[test]
+fn the_nodes_stay_on_the_screen_while_the_previews_start_and_stop() {
+    let Some(mut ui) = rig("ws_pixels") else {
+        return;
+    };
+    open_nodes(&mut ui, 3);
+    open_graph(&mut ui, CHAIN_PATH);
+    open_workspace(&mut ui);
+    ui.wait_frames(20);
+    let ids: Vec<String> = graph(&ui).nodes.iter().map(|n| n.id.clone()).collect();
+    for round in 0..24 {
+        let on = round % 2 == 0;
+        ui.world_mut()
+            .write_message(prism_inspector_core::graph::PreviewCommand::SetContinuous(
+                on,
+            ));
+        select(&mut ui, &[&ids[round % ids.len()]]);
+        ui.wait_frames(3 + (round % 7) as u32);
+        let missing = nodes_missing_in_pixels(&mut ui, 1.0);
+        assert!(
+            missing.is_empty(),
+            "round {round} (continuous {on}): not on the screen: {missing:?}"
+        );
+    }
 }
 
 // ---- goldens ------------------------------------------------------------------------------------

@@ -2061,27 +2061,28 @@ fn u7_pictures(add: &mut dyn FnMut(u32, Step)) {
             w.write_message(PreviewCommand::SetContinuous(true));
         }),
     );
+    // The first open of a graph with no saved view: the canvas fits it (Home), with margins.
     add(
         150,
         Box::new(|w| {
             clear_toasts(w);
+            // (The canvas remembers the view this graph had in the earlier phases: Home.)
             let v = viewport(w).unwrap();
             if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
-                c.cancel_frame_all();
-                c.set_view(0.92, Vec2::new(40.0, 30.0));
+                c.request_frame_all();
             }
             w.write_message(NodesUiCommand::DrawerTab(WsDrawerTab::Problems));
-        }),
-    );
-    add(
-        90,
-        Box::new(|w| {
-            clear_toasts(w);
-            shot(w, "u7-workspace-texture-chain");
             w.write_message(NodesPanelCommand::Select {
                 nodes: vec!["blend".into()],
                 extend: false,
             });
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u7-workspace-texture-chain");
         }),
     );
     add(
