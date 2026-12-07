@@ -340,6 +340,34 @@ fn a_box_shows_a_skeleton_until_its_tile_is_drawn_and_a_picture_is_never_black()
         );
     }
     assert!(r.skeletons() > 0, "still skeletons");
+    // prism-az1.73: a skeleton shimmers (its highlight moves) and holds still, with no highlight,
+    // under reduced motion.
+    let sweep = |r: &mut Rig| -> String {
+        let w = r.gpu.world_mut();
+        let mut q = w.query_filtered::<&bevy::ui::BackgroundGradient, With<ThumbSkeleton>>();
+        q.iter(w)
+            .next()
+            .map(|g| format!("{:?}", g.0.get(1)))
+            .expect("a skeleton")
+    };
+    let a = sweep(&mut r);
+    r.gpu.update_n(3);
+    let b = sweep(&mut r);
+    assert_ne!(a, b, "the highlight of a skeleton moves");
+    r.gpu
+        .world_mut()
+        .resource_mut::<prism_inspector::theme::PrismTheme>()
+        .reduce_motion = true;
+    r.gpu.update_n(2);
+    let (c, d) = (sweep(&mut r), {
+        r.gpu.update_n(3);
+        sweep(&mut r)
+    });
+    assert_eq!(c, d, "under reduced motion the shimmer is still");
+    r.gpu
+        .world_mut()
+        .resource_mut::<prism_inspector::theme::PrismTheme>()
+        .reduce_motion = false;
     r.gpu
         .world_mut()
         .resource_mut::<Assets<Image>>()

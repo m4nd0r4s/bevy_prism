@@ -20,7 +20,9 @@
 use bevy::feathers::theme::ThemeToken;
 use bevy::prelude::*;
 use bevy::text::LineHeight;
-use bevy::ui::{BackgroundGradient, ColorStop, InterpolationColorSpace, LinearGradient, Outline};
+use bevy::ui::{
+    BackgroundGradient, ColorStop, Gradient, InterpolationColorSpace, LinearGradient, Outline,
+};
 use prism_inspector_core::graph::{
     Control, ControlKind, ControlTarget, NodeLook, NodeSlot, Session, ThumbShape, ThumbSize,
     node_controls,
@@ -1037,9 +1039,18 @@ pub(super) fn spawn_node(
             width: Val::Px(NODE_W),
             height: Val::Px(height),
             border: UiRect::all(Val::Px(BORDER)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
+            // The mockup's radius, and a drop shadow under the box (a selected node's glow
+            // replaces it, below).
+            border_radius: BorderRadius::all(Val::Px(8.0)),
             ..abs(b.pos.x, b.pos.y)
         },
+        BoxShadow::new(
+            theme.color_a(&token::SHADOW_POPOVER, 0.8),
+            Val::Px(0.0),
+            Val::Px(4.0),
+            Val::Px(0.0),
+            Val::Px(12.0),
+        ),
         BackgroundColor(theme.color(&token::NODE_BODY)),
         BorderColor::all(border),
         ZIndex(if info.selected { 2 } else { 1 }),
@@ -1546,11 +1557,76 @@ fn skeleton_gradient(theme: &PrismTheme, side: Vec2) -> BackgroundGradient {
         stops.push(ColorStop::px(c, i as f32 * period));
         stops.push(ColorStop::px(c, (i + 1) as f32 * period));
     }
-    BackgroundGradient::from(LinearGradient {
-        angle: LinearGradient::TO_BOTTOM_RIGHT,
-        stops,
+    // The hatch, and over it the shimmer: a soft highlight that sweeps across (`shimmer`).
+    BackgroundGradient(vec![
+        Gradient::Linear(LinearGradient {
+            angle: LinearGradient::TO_BOTTOM_RIGHT,
+            stops,
+            color_space: InterpolationColorSpace::Srgba,
+        }),
+        sweep(theme, None),
+    ])
+}
+
+/// The highlight of the skeleton's shimmer centered at `center` (0 to 1 across the tile), or
+/// nothing (`None`: reduced motion, or between two sweeps).
+fn sweep(theme: &PrismTheme, center: Option<f32>) -> Gradient {
+    let (hi, none) = (theme.color_a(&token::TEXT_PRIMARY, 0.10), Color::NONE);
+    let c = center.unwrap_or(0.5).clamp(-0.5, 1.5);
+    let w = 0.22;
+    let at = |v: f32| Val::Percent(v.clamp(0.0, 1.0) * 100.0);
+    let (a, b, d) = if center.is_some() {
+        (none, hi, none)
+    } else {
+        (none, none, none)
+    };
+    Gradient::Linear(LinearGradient {
+        angle: std::f32::consts::FRAC_PI_2,
+        stops: vec![
+            ColorStop::new(a, Val::Percent(0.0)),
+            ColorStop::new(a, at(c - w)),
+            ColorStop::new(b, at(c)),
+            ColorStop::new(d, at(c + w)),
+            ColorStop::new(d, Val::Percent(100.0)),
+        ],
         color_space: InterpolationColorSpace::Srgba,
     })
+}
+
+/// Moves the shimmer of every skeleton thumbnail (one sweep per second and a half, the same for
+/// all of them); under reduced motion it stays still and shows nothing. Nothing runs without a
+/// skeleton.
+pub(crate) fn shimmer(
+    time: Res<Time<Real>>,
+    theme: Res<PrismTheme>,
+    mut skeletons: Query<&mut BackgroundGradient, With<ThumbSkeleton>>,
+    mut still: Local<bool>,
+) {
+    if skeletons.is_empty() {
+        *still = false;
+        return;
+    }
+    if theme.reduce_motion {
+        // Already still: the sweep was written without a center.
+        if *still {
+            return;
+        }
+        *still = true;
+        for mut g in &mut skeletons {
+            if g.0.len() > 1 {
+                g.0[1] = sweep(&theme, None);
+            }
+        }
+        return;
+    }
+    *still = false;
+    let phase = (time.elapsed_secs() / 1.5).fract();
+    let center = -0.25 + phase * 1.5;
+    for mut g in &mut skeletons {
+        if g.0.len() > 1 {
+            g.0[1] = sweep(&theme, Some(center));
+        }
+    }
 }
 
 /// The preview slot under the ports: the tile, a hatched skeleton while it is not drawn, or the

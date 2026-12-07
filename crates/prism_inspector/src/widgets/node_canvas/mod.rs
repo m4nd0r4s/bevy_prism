@@ -556,6 +556,7 @@ pub(crate) fn build(app: &mut App) {
             (
                 sync::sync_canvas,
                 sync::report_previews,
+                node::shimmer,
                 sync::sync_overlays,
                 minimap::sync_minimap,
                 hover::sync_tooltip,
