@@ -293,15 +293,34 @@ pub(crate) fn update_page(
     mut nodes: Query<&mut Node>,
     mut statuses: Query<&mut Text, With<CardStatus>>,
     mut built: Local<Built>,
+    mut quick: Local<(u64, u64, Vec<String>)>,
 ) {
     if !ui.open {
         return;
     }
-    // The paths follow the list even while the page is not shown (the palette reads them).
-    let paths = graph_paths(&index, &editor);
-    if nodes_ui.rows != paths {
-        nodes_ui.rows = paths.clone();
+    // The paths follow the list even while the page is not shown (the palette reads them). An idle
+    // frame costs a hash: the list is made again when the files or the sessions changed.
+    let sk = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        index.generation.hash(&mut h);
+        for s in editor.sessions() {
+            (&s.path, s.revision, s.dirty()).hash(&mut h);
+        }
+        editor.current_path().hash(&mut h);
+        ui.epoch(Panel::Nodes).hash(&mut h);
+        nodes_ui.canvas_open.hash(&mut h);
+        h.finish()
+    };
+    let list_moved = quick.0 != sk || quick.2.is_empty();
+    if list_moved {
+        quick.0 = sk;
+        quick.2 = graph_paths(&index, &editor);
     }
+    if nodes_ui.rows != quick.2 {
+        nodes_ui.rows = quick.2.clone();
+    }
+    let paths = quick.2.clone();
     if ui.panel != Panel::Nodes {
         return;
     }
@@ -317,32 +336,34 @@ pub(crate) fn update_page(
     }
     let Ok(page) = pages.get(detail) else { return };
     let open = editor.current().map(|s| s.path.clone());
-    // The rows.
-    let rows: Vec<ItemRow> = paths
-        .iter()
-        .map(|p| {
-            let s = editor.session(p);
-            let g = s
-                .map(|s| &s.graph)
-                .or_else(|| index.get(p).and_then(|f| f.graph.as_deref()));
-            let name = g.map_or_else(|| prism_nodes::default_name(p), |g| graph_title(g, p));
-            let kind = g.map_or("error", |g| g.kind.name());
-            let dirty = s.is_some_and(Session::dirty);
-            ItemRow {
-                label: name,
-                path: p.clone(),
-                badge: kind.to_string(),
-                dirty,
-                icon: Icon::Nodes,
-                tags: kind_tags(kind, dirty),
-            }
-        })
-        .collect();
-    let selected = open
-        .as_ref()
-        .and_then(|o| paths.iter().position(|p| p == o));
-    if let Ok(mut l) = lists.get_mut(list) {
-        l.set(&rows, selected);
+    // The rows (only when the list moved).
+    if list_moved {
+        let rows: Vec<ItemRow> = paths
+            .iter()
+            .map(|p| {
+                let s = editor.session(p);
+                let g = s
+                    .map(|s| &s.graph)
+                    .or_else(|| index.get(p).and_then(|f| f.graph.as_deref()));
+                let name = g.map_or_else(|| prism_nodes::default_name(p), |g| graph_title(g, p));
+                let kind = g.map_or("error", |g| g.kind.name());
+                let dirty = s.is_some_and(Session::dirty);
+                ItemRow {
+                    label: name,
+                    path: p.clone(),
+                    badge: kind.to_string(),
+                    dirty,
+                    icon: Icon::Nodes,
+                    tags: kind_tags(kind, dirty),
+                }
+            })
+            .collect();
+        let selected = open
+            .as_ref()
+            .and_then(|o| paths.iter().position(|p| p == o));
+        if let Ok(mut l) = lists.get_mut(list) {
+            l.set(&rows, selected);
+        }
     }
     // The list and the card, or the workspace's side.
     let workspace = nodes_ui.canvas_open;
@@ -395,10 +416,28 @@ pub(crate) fn update_page(
         }
     }
     if let Some(s) = editor.current() {
-        let want = status_line(s, editor.error.as_deref());
-        for mut t in &mut statuses {
-            if t.0 != want {
-                t.0 = want.clone();
+        // The status line walks every node: only when its inputs moved.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                &s.path,
+                s.revision,
+                s.compile_ms.to_bits(),
+                s.diagnostics.len(),
+                &editor.error,
+                built.epoch,
+            )
+                .hash(&mut h);
+            h.finish()
+        };
+        if quick.1 != key {
+            quick.1 = key;
+            let want = status_line(s, editor.error.as_deref());
+            for mut t in &mut statuses {
+                if t.0 != want {
+                    t.0 = want.clone();
+                }
             }
         }
     }

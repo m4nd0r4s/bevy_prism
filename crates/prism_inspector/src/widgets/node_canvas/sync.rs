@@ -596,6 +596,7 @@ pub(crate) fn sync_canvas(
         if c.sync.nodes_key != Some(nodes_key) {
             let NodeCanvas { boxes, sync, .. } = &mut *c;
             sync.nodes_key = Some(nodes_key);
+            let shadows = boxes.len() <= node::SHADOW_MAX_NODES;
             let mut seen: HashSet<&str> = HashSet::new();
             let atlas = previews.as_ref().and_then(|p| p.image());
             for b in boxes.iter() {
@@ -620,6 +621,7 @@ pub(crate) fn sync_canvas(
                     collapsed,
                     is_hot,
                     if is_hot { 0 } else { entry.values },
+                    shadows,
                 ));
                 match sync.nodes.get_mut(&b.id) {
                     Some(e) if e.sig == sig => {
@@ -651,6 +653,7 @@ pub(crate) fn sync_canvas(
                             is_hot,
                             hovered,
                             atlas,
+                            shadows,
                         );
                         sync.nodes.insert(
                             b.id.clone(),

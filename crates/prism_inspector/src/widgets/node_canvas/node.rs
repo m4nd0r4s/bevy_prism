@@ -74,6 +74,10 @@ impl std::fmt::Debug for BoxControl {
     }
 }
 
+/// A graph with more nodes than this draws no drop shadow under them (§7.1: 200 nodes idle at most
+/// 0.5 ms).
+pub const SHADOW_MAX_NODES: usize = 128;
+
 /// A category as the box shows it: the color token of its header and its icon.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Category {
@@ -1019,6 +1023,7 @@ pub(super) fn spawn_node(
     hot: bool,
     hovered: bool,
     atlas: Option<&Handle<Image>>,
+    shadow: bool,
 ) -> Spawned {
     if info.reroute {
         return spawn_reroute(commands, theme, canvas, b, info);
@@ -1044,13 +1049,6 @@ pub(super) fn spawn_node(
             border_radius: BorderRadius::all(Val::Px(8.0)),
             ..abs(b.pos.x, b.pos.y)
         },
-        BoxShadow::new(
-            theme.color_a(&token::SHADOW_POPOVER, 0.8),
-            Val::Px(0.0),
-            Val::Px(4.0),
-            Val::Px(0.0),
-            Val::Px(12.0),
-        ),
         BackgroundColor(theme.color(&token::NODE_BODY)),
         BorderColor::all(border),
         ZIndex(if info.selected { 2 } else { 1 }),
@@ -1058,7 +1056,19 @@ pub(super) fn spawn_node(
         ChildOf(canvas),
         Name::new(format!("node {}", info.id)),
     ));
+    // (A graph with more than `SHADOW_MAX_NODES` nodes draws no shadow: it is one more instance to
+    // extract and draw for each, and the canvas has a budget of 200 nodes.)
+    if shadow {
+        root.insert(BoxShadow::new(
+            theme.color_a(&token::SHADOW_POPOVER, 0.8),
+            Val::Px(0.0),
+            Val::Px(4.0),
+            Val::Px(0.0),
+            Val::Px(12.0),
+        ));
+    }
     if info.selected {
+        // The selection's glow replaces the shadow.
         root.insert(selected_look(theme));
     }
     let root = root.id();

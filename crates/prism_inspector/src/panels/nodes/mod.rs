@@ -415,6 +415,11 @@ pub(crate) fn build(app: &mut App) {
                 .after(crate::shell::pages::drive)
                 .after(workspace::sync_workspace),
         );
+    // (Styling writes colors and flags: in `PostUpdate`, beside the kit's own style systems.)
+    app.add_systems(
+        PostUpdate,
+        inspector::style.before(bevy::ui::UiSystems::Prepare),
+    );
     workspace::build_observers(app);
     blackboard::build_observers(app);
     inspector::build_observers(app);

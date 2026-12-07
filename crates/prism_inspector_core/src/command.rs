@@ -96,6 +96,10 @@ pub enum InspectorCommand {
     },
     /// Another background behind the preview's mesh (the main preview of the graph workspace).
     PreviewBackground(crate::PreviewBackground),
+    /// The preview renders on demand (the main preview of the graph workspace shows) or not.
+    PreviewOnDemand(bool),
+    /// Something the preview shows changed: an on-demand preview draws for a few frames.
+    PreviewWake,
     /// Puts the preview camera at a distance from the mesh (the wheel over the main preview;
     /// clamped to [`DISTANCE_RANGE`](crate::DISTANCE_RANGE)).
     PreviewDolly(f32),
@@ -879,6 +883,8 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
         }
         InspectorCommand::PreviewBackground(b) => crate::preview::set_background(world, b),
         InspectorCommand::PreviewDolly(d) => crate::preview::set_dolly(world, d),
+        InspectorCommand::PreviewOnDemand(on) => crate::preview::set_on_demand(world, on),
+        InspectorCommand::PreviewWake => crate::preview::wake(world),
         InspectorCommand::PauseJob(e) => {
             if let Ok(mut ent) = world.get_entity_mut(e) {
                 ent.insert((Paused, InspectorPaused));

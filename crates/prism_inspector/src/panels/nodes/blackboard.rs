@@ -331,6 +331,7 @@ pub(crate) fn update(
     )>,
     counts: Query<Entity, With<BlackboardCount>>,
     mut parts: Local<Parts>,
+    mut quick: Local<u64>,
 ) {
     let Some(o) = nodes_ui.overlay else { return };
     let live = nodes_ui.canvas_open
@@ -353,6 +354,22 @@ pub(crate) fn update(
         }
         return;
     };
+    // Idle frames cost a hash: the list, the counts and the chip are worked out when the revision of
+    // the graph, the filter or the files changed; the rows' look (hover, selection) every frame.
+    let q = hash_of(&(
+        &s.path,
+        s.revision,
+        &nodes_ui.filter,
+        nodes_ui.unused_only,
+        index.generation,
+        parts.key == 0,
+    ));
+    let moved = *quick != q;
+    *quick = q;
+    if !moved {
+        style_rows(&nodes_ui, &theme, &mut rows);
+        return;
+    }
     let pickers = Pickers::of(&index);
     let key = hash_of(&(
         &s.path,
@@ -449,8 +466,21 @@ pub(crate) fn update(
         }
     }
     let _ = parts.unused_label;
-    // The selected property's row.
-    for (r, hovered, mut bg, mut border) in &mut rows {
+    style_rows(&nodes_ui, &theme, &mut rows);
+}
+
+/// The look of the rows: the selected property's, the one under the pointer.
+fn style_rows(
+    nodes_ui: &NodesUi,
+    theme: &PrismTheme,
+    rows: &mut Query<(
+        &BlackboardRow,
+        &Hovered,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
+) {
+    for (r, hovered, mut bg, mut border) in rows.iter_mut() {
         let sel = nodes_ui.property.as_deref() == Some(r.name.as_str());
         let (b, bc) = if sel {
             (

@@ -1307,8 +1307,8 @@ pub(crate) fn update(
     canvases: Query<&crate::widgets::node_canvas::NodeCanvas>,
     contents: Query<Entity, With<InspectorContent>>,
     kids: Query<&Children>,
-    mut views: TabViews,
     mut built: Local<Built>,
+    mut quick: Local<u64>,
 ) {
     if !(ui.open && ui.panel == Panel::Nodes && nodes_ui.canvas_open) {
         return;
@@ -1323,40 +1323,6 @@ pub(crate) fn update(
             root: Some(content),
             key: 0,
         };
-    }
-    // The tabs.
-    let TabViews {
-        tabs,
-        underlines,
-        inks,
-        choices,
-    } = &mut views;
-    for (t, hovered, k) in tabs.iter() {
-        let active = t.0 == nodes_ui.inspector_tab;
-        for e in k.iter() {
-            if let Ok(mut c) = inks.get_mut(e) {
-                let want = theme.color(if active {
-                    token::TEXT_PRIMARY
-                } else if hovered.get() {
-                    token::TEXT_SECONDARY
-                } else {
-                    token::TEXT_TERTIARY
-                });
-                if c.0 != want {
-                    c.0 = want;
-                }
-            }
-        }
-    }
-    for (u, mut bg) in underlines.iter_mut() {
-        let want = if u.0 == nodes_ui.inspector_tab {
-            theme.color(token::ACCENT_GRAPH)
-        } else {
-            Color::NONE
-        };
-        if bg.0 != want {
-            bg.0 = want;
-        }
     }
     let Some(s) = editor.current() else {
         if built.key != 1 {
@@ -1379,6 +1345,31 @@ pub(crate) fn update(
         }
         return;
     };
+    // Idle frames cost a hash: the shape below is worked out only when something it reads moved
+    // (the revision and the compiled text, the selection, the tab, the property, the previews'
+    // choices, the library and the files, the models).
+    let q = hash_of(&(
+        (&s.path, s.revision, s.key, s.depth()),
+        (
+            &s.selection.nodes,
+            &s.selection.wires,
+            s.selection.group,
+            s.selection.comment,
+        ),
+        (&nodes_ui.property, nodes_ui.inspector_tab as u8),
+        (previews.generation, previews.sphere_node.as_ref()),
+        (
+            index.generation,
+            library.as_ref().map_or(0, |l| l.generation()),
+            model.materials.len(),
+            built.key == 0,
+        ),
+    ));
+    let moved = *quick != q;
+    *quick = q;
+    if !moved {
+        return;
+    }
     let idx = &*index;
     let env = edit_env(&editor, idx, library.as_deref());
     let pickers = Pickers::of(idx);
@@ -1621,9 +1612,64 @@ pub(crate) fn update(
             Sel::Wire(ws) => build_wire(&mut commands, &theme, content, ws, &wire_info),
         }
     }
-    // The preview choices follow the model (the chips that are on).
-    if let Sel::Node(id) = &sel
-        && let Some(l) = previews.look_of(&s.path, &s.graph, id)
+    let _ = (
+        UndoScope::Global,
+        WsDrawerTab::Code,
+        BTreeSet::<String>::new(),
+    );
+}
+
+/// Styles the tabs and puts the chips of a node's preview row where the model says (every frame:
+/// these are writes to colors and flags, in a system of their own so the one that builds the
+/// panel holds nothing the rest of the UI writes).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn style(
+    ui: Res<InspectorUi>,
+    nodes_ui: Res<NodesUi>,
+    editor: Res<GraphEditor>,
+    previews: Res<GraphPreviews>,
+    theme: Res<PrismTheme>,
+    mut views: TabViews,
+) {
+    if !(ui.open && ui.panel == Panel::Nodes && nodes_ui.canvas_open) {
+        return;
+    }
+    let TabViews {
+        tabs,
+        underlines,
+        inks,
+        choices,
+    } = &mut views;
+    for (t, hovered, k) in tabs.iter() {
+        let active = t.0 == nodes_ui.inspector_tab;
+        for e in k.iter() {
+            if let Ok(mut c) = inks.get_mut(e) {
+                let want = theme.color(if active {
+                    token::TEXT_PRIMARY
+                } else if hovered.get() {
+                    token::TEXT_SECONDARY
+                } else {
+                    token::TEXT_TERTIARY
+                });
+                if c.0 != want {
+                    c.0 = want;
+                }
+            }
+        }
+    }
+    for (u, mut bg) in underlines.iter_mut() {
+        let want = if u.0 == nodes_ui.inspector_tab {
+            theme.color(token::ACCENT_GRAPH)
+        } else {
+            Color::NONE
+        };
+        if bg.0 != want {
+            bg.0 = want;
+        }
+    }
+    let Some(s) = editor.current() else { return };
+    if let Sel::Node(id) = selection_of(s, &nodes_ui)
+        && let Some(l) = previews.look_of(&s.path, &s.graph, &id)
     {
         for (choice, mut chip) in choices.iter_mut() {
             let on = match choice {
@@ -1636,11 +1682,6 @@ pub(crate) fn update(
             }
         }
     }
-    let _ = (
-        UndoScope::Global,
-        WsDrawerTab::Code,
-        BTreeSet::<String>::new(),
-    );
 }
 
 // ---- observers ---------------------------------------------------------------------------------

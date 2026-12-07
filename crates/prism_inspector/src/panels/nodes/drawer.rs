@@ -535,6 +535,7 @@ pub(crate) fn update(
     mut badge_text: Query<&mut Text>,
     mut tables: Query<(&mut VirtualTable, &mut VirtualTableData), With<CodeTable>>,
     mut built: Local<Built>,
+    mut quick: Local<u64>,
 ) {
     let Some(o) = nodes_ui.overlay else { return };
     let live =
@@ -569,18 +570,36 @@ pub(crate) fn update(
     };
     let lib_gen = library.as_ref().map_or(0, |l| l.generation());
     let diag_gen = diagnostics.as_ref().map_or(0, |d| d.is_changed() as u64);
-    let list_key = (
-        s.path.clone(),
-        editor.generation,
-        index.generation,
-        lib_gen,
-        diag_gen,
-    );
-    // The problems are cheap and also feed the badge: recomputed when what they read changed.
-    let list_changed = tools.status.is_none()
-        && hash_of(&(&list_key, s.revision)) != built.key.wrapping_add(7).wrapping_sub(7)
-        || diag_gen != 0;
-    let _ = list_changed;
+    // Idle frames cost a hash: the problems, the code and the history are recomputed only when
+    // what they read moved (the revision and the compiled text of the graph, the selection, the
+    // files and the library, the tab and the size).
+    let q = hash_of(&(
+        (&s.path, s.revision, s.key, &s.selection.nodes, s.depth()),
+        (
+            index.generation,
+            lib_gen,
+            diag_gen,
+            nodes_ui.drawer_tab as u8,
+        ),
+        (
+            (nodes_ui.drawer_h / 8.0) as u32,
+            &tools.code_focus,
+            editor.paused,
+        ),
+        built.key == 0,
+    ));
+    let first = built.key == 0;
+    if *quick == q && !first && diag_gen == 0 {
+        // Still the code window of a table that was scrolled (or has just been spawned).
+        let marked = tools
+            .code_focus
+            .clone()
+            .unwrap_or_else(|| s.selection.nodes.clone());
+        let scroll_key = format!("{}|{marked:?}|{}", s.path, built.code_rows.len());
+        code_window(&mut built, &mut tables, &scroll_key);
+        return;
+    }
+    *quick = q;
     let problems_now: Vec<Problem> =
         problems(&editor, &index, diagnostics.as_deref(), library.as_deref());
     let (errors, warnings) = counts(&problems_now);
@@ -692,14 +711,24 @@ pub(crate) fn update(
         }
     }
     // The Code window: starts at the first marked line (once per graph, source and selection).
-    let first_marked = built.first_marked;
     let scroll_key = format!("{}|{marked:?}|{}", s.path, built.code_rows.len());
-    for (mut t, mut data) in &mut tables {
+    code_window(&mut built, &mut tables, &scroll_key);
+}
+
+/// The Code table's window: it starts at the first marked line once per graph, source and
+/// selection, and shows the rows of the module it was scrolled to.
+fn code_window(
+    built: &mut Built,
+    tables: &mut Query<(&mut VirtualTable, &mut VirtualTableData), With<CodeTable>>,
+    scroll_key: &str,
+) {
+    let first_marked = built.first_marked;
+    for (mut t, mut data) in tables.iter_mut() {
         if built.code_scroll != scroll_key
             && let Some(first) = first_marked
         {
             t.first = first.saturating_sub(3) as u64;
-            built.code_scroll = scroll_key.clone();
+            built.code_scroll = scroll_key.to_string();
         }
         fill_window(&mut t, &mut data, &built.code_rows);
     }

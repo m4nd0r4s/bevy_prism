@@ -370,7 +370,11 @@ fn program() -> VecDeque<Step> {
     })));
     s.push_back(Measure("graph open, canvas closed".into(), 240));
     s.push_back(Do(Box::new(|w| {
-        w.write_message(NodesUiCommand::ToggleMaximize);
+        // The canvas budgets of U6 are the canvas's: the overlay mode is the canvas alone (the
+        // workspace's own chrome has its row at the end).
+        w.write_message(NodesUiCommand::SetMode(
+            bevy_prism::inspector::panels::nodes::WorkspaceMode::Overlay,
+        ));
         w.write_message(NodesUiCommand::OpenCanvas);
     })));
     s.push_back(Wait(20));
@@ -565,6 +569,34 @@ fn program() -> VecDeque<Step> {
     })));
     s.push_back(Wait(30));
     s.push_back(Measure("canvas closed again (graph still open)".into(), 240));
+    if ui_enabled() {
+        // The workspace: the toolbar, the blackboard, the inspector, the drawer and the preview
+        // around the same canvas, idle, with 200 nodes (U7, §7.1: the editor open and idle).
+        s.push_back(Do(Box::new(|w| {
+            w.write_message(NodesUiCommand::SetMode(
+                bevy_prism::inspector::panels::nodes::WorkspaceMode::Workspace,
+            ));
+            w.write_message(NodesUiCommand::OpenCanvas);
+        })));
+        s.push_back(Wait(20));
+        s.push_back(Do(Box::new(|w| view(w, NodeCanvas::request_frame_all))));
+        s.push_back(Wait(40));
+        s.push_back(Do(Box::new(|w| counts(w, "workspace open, whole graph in view"))));
+        s.push_back(Measure("workspace idle, whole graph in view (fit zoom)".into(), 240));
+        s.push_back(Check(Box::new(|_, t| {
+            budget(
+                t,
+                "workspace idle, whole graph in view (fit zoom)",
+                "graph open, canvas closed",
+                1.0,
+                "workspace idle, 200 nodes (toolbar, blackboard, inspector, drawer, preview)",
+            );
+        })));
+        s.push_back(Do(Box::new(|w| {
+            w.write_message(NodesUiCommand::CloseCanvas);
+        })));
+        s.push_back(Wait(30));
+    }
     if ui_enabled() {
         // The node palette (a `FeathersTextInput` over a virtual table of 10 rows): the baseline of
         // the command palette and quick-add rows of §7.1.

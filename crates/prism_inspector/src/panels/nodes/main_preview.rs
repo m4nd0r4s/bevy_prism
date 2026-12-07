@@ -320,8 +320,8 @@ pub(crate) fn update(
     ui: Res<InspectorUi>,
     nodes_ui: Res<NodesUi>,
     editor: Res<GraphEditor>,
-    mut previews: ResMut<GraphPreviews>,
-    mut mp: ResMut<MaterialPreview>,
+    previews: Res<GraphPreviews>,
+    mp: Res<MaterialPreview>,
     theme: Res<PrismTheme>,
     mut st: ResMut<MainPreviewState>,
     boxes: Query<(Entity, &Node), With<MainPreviewBox>>,
@@ -349,11 +349,9 @@ pub(crate) fn update(
         *shown_sent = Some(want_sphere);
         pv.write(PreviewCommand::SetSphere(want_sphere));
     }
+    // (Messages, not `ResMut`s: this system holds nothing the canvas's systems read.)
     if mp.on_demand != shown {
-        mp.on_demand = shown;
-        if shown {
-            mp.wake();
-        }
+        out.write(InspectorCommand::PreviewOnDemand(shown));
     }
     if !shown {
         return;
@@ -369,14 +367,17 @@ pub(crate) fn update(
     let animated = editor.current().is_some_and(|s| !s.animated.is_empty());
     if *last_gen != gens || animated {
         *last_gen = gens;
-        mp.wake();
+        out.write(InspectorCommand::PreviewWake);
     }
     let Some(s) = editor.current() else { return };
     let path = s.path.clone();
     let live = target_of(&mp, &previews);
 
     // The saved state: applied when a graph first shows, recorded when it changes.
-    previews.import_looks(&path, &s.graph);
+    // The file's choices are read by the previews (once, whenever the graph is open): wait for them.
+    if !previews.imported(&path) {
+        return;
+    }
     match st.applied.clone() {
         Some((p, _)) if p == path => {}
         _ => {

@@ -692,7 +692,7 @@ impl GraphPreviews {
     /// the default size: prism-c9z.68) the first time the graph is looked at. Later calls do
     /// nothing, so the choices made since are not overwritten.
     pub fn import_looks(&mut self, path: &str, graph: &prism_nodes::Graph) {
-        if self.state(path).imported {
+        if self.graphs.get(path).is_some_and(|g| g.imported) {
             return;
         }
         let mut opts = BTreeMap::new();
@@ -787,6 +787,11 @@ impl GraphPreviews {
             pin: main.pin.clone(),
         };
         graph.preview = (!prefs.is_empty()).then_some(prefs);
+    }
+
+    /// The file's choices for `path` were read ([`import_looks`](Self::import_looks)).
+    pub fn imported(&self, path: &str) -> bool {
+        self.graphs.get(path).is_some_and(|g| g.imported)
     }
 
     /// The main preview's state for the graph `path`.
@@ -1961,6 +1966,11 @@ pub(crate) fn update_previews(world: &mut World) {
         return;
     }
     let open = session_info(world.resource::<GraphEditor>(), &mut p.open_cache);
+    // The file's choices (the main preview's too) are read the first time a graph is open, shown
+    // or not.
+    if let Some(o) = open.as_deref() {
+        p.import_looks(&o.path, &o.graph);
+    }
     let now = world.resource::<GraphEditor>().clock;
     let env = {
         let editor = world.resource::<GraphEditor>();

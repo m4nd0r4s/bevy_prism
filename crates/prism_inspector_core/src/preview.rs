@@ -649,6 +649,27 @@ pub(crate) fn set_dolly(world: &mut World, distance: f32) {
     world.insert_resource(p);
 }
 
+/// [`InspectorCommand::PreviewOnDemand`](crate::InspectorCommand).
+pub(crate) fn set_on_demand(world: &mut World, on: bool) {
+    let mut p = world
+        .remove_resource::<MaterialPreview>()
+        .unwrap_or_default();
+    if p.on_demand != on {
+        p.on_demand = on;
+        if on {
+            p.wake();
+        }
+    }
+    world.insert_resource(p);
+}
+
+/// [`InspectorCommand::PreviewWake`](crate::InspectorCommand).
+pub(crate) fn wake(world: &mut World) {
+    if let Some(mut p) = world.get_resource_mut::<MaterialPreview>() {
+        p.wake();
+    }
+}
+
 /// [`InspectorCommand::PreviewBackground`](crate::InspectorCommand): another background.
 pub(crate) fn set_background(world: &mut World, background: PreviewBackground) {
     let mut p = world
