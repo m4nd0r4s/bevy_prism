@@ -220,6 +220,69 @@ fn type_in_palette(world: &mut World, s: &str) {
     }
 }
 
+// ---- the real pointer (session U6) -------------------------------------------------------------
+
+/// The canvas's top left corner in UI px.
+fn canvas_origin(world: &World) -> Vec2 {
+    let v = viewport(world).expect("the overlay is built");
+    let (c, t) = (
+        world.get::<bevy::ui::ComputedNode>(v).expect("a computed node"),
+        world.get::<bevy::ui::UiGlobalTransform>(v).expect("a transform"),
+    );
+    t.affine().translation * c.inverse_scale_factor() - c.size() * c.inverse_scale_factor() * 0.5
+}
+
+/// A canvas view point (view px) as the real pointer's UI position.
+fn on_screen(world: &World, view: Vec2) -> Vec2 {
+    canvas_origin(world) + view
+}
+
+fn real(world: &mut World, ui: Vec2, action: bevy::picking::pointer::PointerAction) {
+    use bevy::camera::RenderTarget;
+    use bevy::picking::pointer::PointerInput;
+    let window =
+        world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>().single(world).ok();
+    let target = {
+        let mut q = world.query_filtered::<&RenderTarget, With<bevy::ui::IsDefaultUiCamera>>();
+        q.iter(world).next().and_then(|t| t.normalize(window))
+    };
+    let Some(target) = target else { return };
+    let scale = world.get_resource::<UiScale>().map_or(1.0, |s| s.0);
+    let location = Location { target, position: ui * scale };
+    world.write_message(PointerInput::new(PointerId::Mouse, location, action));
+}
+
+/// Where the real pointer is, to give a move its delta.
+#[derive(Resource)]
+struct RealAt(Vec2);
+
+/// Where the last drag began.
+#[derive(Resource)]
+struct DragStart(Vec2);
+
+fn real_move(world: &mut World, to: Vec2) {
+    let from = world.get_resource::<RealAt>().map_or(to - Vec2::ONE, |p| p.0);
+    world.insert_resource(RealAt(to));
+    real(world, to, bevy::picking::pointer::PointerAction::Move { delta: to - from });
+}
+
+fn real_button(world: &mut World, at: Vec2, button: PointerButton, press: bool) {
+    use bevy::picking::pointer::PointerAction;
+    real(
+        world,
+        at,
+        if press { PointerAction::Press(button) } else { PointerAction::Release(button) },
+    );
+}
+
+/// Takes the toasts down (the pictures of the canvas are not about them).
+fn clear_toasts(world: &mut World) {
+    world.resource_scope(|w, mut t: Mut<bevy_prism::inspector::widgets::kit::Toasts>| {
+        let mut c = w.commands();
+        t.clear(&mut c);
+    });
+}
+
 fn shot(world: &mut World, name: &str) {
     let (Ok(dir), Some(present)) = (
         std::env::var("PRISM_INSPECTOR_SHOTS"),
@@ -1105,6 +1168,291 @@ fn build(s: &mut EditorScript) {
         40,
         Box::new(|w| {
             shot(w, "shader-graph-convert-to-code");
+        }),
+    );
+    // 7b. Session U6: the canvas of the node editor mockup, on the texture chain, with the real
+    //     pointer (`PointerInput` through picking, one action a frame as a mouse does): the
+    //     tooltip, the menu, the stroke, the minimap, the guides. The pictures are `u6-*`.
+    let view_of = |w: &mut World, f: &dyn Fn(&mut NodeCanvas)| {
+        let v = viewport(w).unwrap();
+        if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+            f(&mut c);
+        }
+    };
+    let _ = view_of;
+    add(
+        4,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Open { path: CHAIN.into() });
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(PreviewCommand::SetContinuous(true));
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            clear_toasts(w);
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+                c.minimap.mode = bevy_prism::inspector::widgets::node_canvas::MinimapMode::Never;
+            }
+        }),
+    );
+    add(
+        150,
+        Box::new(|w| {
+            shot(w, "u6-texture-chain");
+            w.write_message(NodesPanelCommand::Select {
+                nodes: vec!["blend".into()],
+                extend: false,
+            });
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                let at = c.node_box("blend").map_or(Vec2::ZERO, |b| b.pos);
+                let size = c.size;
+                c.set_view(0.9, size * 0.5 - (at + Vec2::new(100.0, 90.0)) * 0.9);
+            }
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            shot(w, "u6-node-selected");
+            // The pointer rests on the `base` input of `blend`: its type and what arrives.
+            let at = canvas(w).input_view("blend", "base").unwrap_or(Vec2::ZERO);
+            let ui = on_screen(w, at);
+            real_move(w, ui);
+        }),
+    );
+    add(
+        240,
+        Box::new(|w| {
+            let shown = w
+                .query::<&bevy_prism::inspector::widgets::node_canvas::hover::TooltipProxy>()
+                .iter(w)
+                .count()
+                > 0;
+            let tip =
+                w.resource::<bevy_prism::inspector::widgets::kit::TooltipState>().is_visible();
+            with_script(w, |s, _| {
+                s.ok(shown && tip, "resting on a port shows its tooltip (real pointer)")
+            });
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            let still =
+                w.resource::<bevy_prism::inspector::widgets::kit::TooltipState>().is_visible();
+            with_script(w, |s, _| s.ok(still, "the tooltip stays up while the pointer rests"));
+            shot(w, "u6-port-tooltip");
+            // Then the title bar of the node: a frame to get there.
+            let t = canvas(w).title_view("blend").unwrap_or(Vec2::ZERO);
+            let ui = on_screen(w, t);
+            real_move(w, ui);
+        }),
+    );
+    // A right click on the title: the node's context menu.
+    add(
+        3,
+        Box::new(|w| {
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            real_button(w, at, PointerButton::Secondary, true);
+        }),
+    );
+    add(
+        2,
+        Box::new(|w| {
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            real_button(w, at, PointerButton::Secondary, false);
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            let open = bevy_prism::inspector::widgets::kit::menu_is_open(w);
+            with_script(w, |s, _| {
+                s.ok(open, "a right click on a node opens its menu (real pointer)")
+            });
+            shot(w, "u6-context-menu");
+            tap(w, KeyCode::Escape, Key::Escape);
+        }),
+    );
+    // The cut stroke across the wires between the middle column and the blend (Ctrl held).
+    add(
+        10,
+        Box::new(|w| {
+            let c = canvas(w);
+            let (a, b) = (
+                c.output_view("sample", "out").unwrap_or(Vec2::ZERO),
+                c.input_view("blend", "base").unwrap_or(Vec2::ZERO),
+            );
+            let mid = (a + b) * 0.5;
+            let from = on_screen(w, mid + Vec2::new(0.0, -90.0));
+            key(w, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            real_move(w, from);
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            real_button(w, at, PointerButton::Secondary, true);
+        }),
+    );
+    for k in 1..=8 {
+        add(
+            2,
+            Box::new(move |w| {
+                let from = w.get_resource::<DragStart>().map_or(Vec2::ZERO, |p| p.0);
+                let _ = from;
+                let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+                if k == 1 {
+                    w.insert_resource(DragStart(at));
+                }
+                let start = w.resource::<DragStart>().0;
+                real_move(w, start + Vec2::new(k as f32 * 4.0, k as f32 * 22.0));
+            }),
+        );
+    }
+    add(
+        6,
+        Box::new(|w| {
+            shot(w, "u6-cut-stroke");
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            // The release cuts the wires the stroke crossed (one undo step); the script takes it
+            // back.
+            real_button(w, at, PointerButton::Secondary, false);
+            key(w, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+        }),
+    );
+    add(
+        10,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Undo);
+        }),
+    );
+    // The minimap, always on.
+    add(
+        20,
+        Box::new(|w| {
+            clear_toasts(w);
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.minimap.mode = bevy_prism::inspector::widgets::node_canvas::MinimapMode::Always;
+                let size = c.size;
+                c.set_view(1.0, size * 0.5 - Vec2::new(520.0, 300.0));
+            }
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            let shown = canvas(w).minimap.shown;
+            with_script(w, |s, _| s.ok(shown, "the minimap shows (real window)"));
+            shot(w, "u6-minimap");
+        }),
+    );
+    // (What changes the canvas goes a frame after the picture: the picture is of the frame it is
+    // asked in, drawn after the frame's systems.)
+    add(
+        4,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.minimap.mode = bevy_prism::inspector::widgets::node_canvas::MinimapMode::Never;
+                let size = c.size;
+                c.set_view(0.9, size * 0.5 - Vec2::new(480.0, 300.0) * 0.9);
+            }
+        }),
+    );
+    // Smart guides: drag `lum` a few pixels up, and look mid-drag.
+    add(
+        20,
+        Box::new(|w| {
+            clear_toasts(w);
+            let t = canvas(w).title_view("lum").unwrap_or(Vec2::ZERO);
+            let from = on_screen(w, t);
+            w.insert_resource(DragStart(from));
+            real_move(w, from);
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            let at = w.resource::<DragStart>().0;
+            real_button(w, at, PointerButton::Primary, true);
+        }),
+    );
+    for k in 1..=6 {
+        add(
+            2,
+            Box::new(move |w| {
+                let start = w.resource::<DragStart>().0;
+                real_move(w, start + Vec2::new(0.0, -3.0 * k as f32));
+            }),
+        );
+    }
+    add(
+        6,
+        Box::new(|w| {
+            shot(w, "u6-smart-guides");
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            real_button(w, at, PointerButton::Primary, false);
+        }),
+    );
+    // Folded nodes and the zoom below 0.4.
+    add(
+        12,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                use bevy_prism::inspector::widgets::node_canvas::geom::Fold;
+                c.folds.insert("lum".into(), Fold::Connected);
+                c.folds.insert("post".into(), Fold::Title);
+                c.folds.insert("sample".into(), Fold::Connected);
+            }
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            shot(w, "u6-folded");
+        }),
+    );
+    add(
+        4,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.folds.clear();
+                let size = c.size;
+                c.set_view(0.3, size * 0.5 - Vec2::new(500.0, 250.0) * 0.3);
+            }
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            shot(w, "u6-zoomed-out");
+            w.write_message(NodesPanelCommand::Open { path: ROCK.into() });
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.request_frame_all();
+            }
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            shot(w, "u6-rock-fit");
+            w.write_message(PreviewCommand::SetContinuous(false));
         }),
     );
     // 8. Esc closes the overlay.

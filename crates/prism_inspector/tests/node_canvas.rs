@@ -2059,3 +2059,105 @@ fn the_category_color_comes_from_the_library_and_a_required_port_is_marked() {
     r.step();
     assert!(!r.canvas().node_box(&norm).unwrap().inputs[0].required);
 }
+
+#[test]
+fn the_pointer_raises_a_nodes_border_and_a_port_grows_under_it() {
+    use prism_inspector::theme::{PrismTheme, token};
+    use prism_inspector::widgets::node_canvas::{NodeView, PortDot};
+    let Some(mut r) = rig("hover", GRAPH) else {
+        return;
+    };
+    let border_of = |r: &mut Rig, id: &str| -> Color {
+        let w = r.gpu.world_mut();
+        let mut q = w.query::<(&NodeView, &BorderColor)>();
+        q.iter(w)
+            .find(|(v, _)| v.id == id)
+            .map(|(_, b)| b.top)
+            .expect("the node box")
+    };
+    let (rest, hover) = {
+        let t = r.gpu.world().resource::<PrismTheme>();
+        (
+            t.color(token::NODE_BORDER),
+            t.color(token::NODE_BORDER_HOVER),
+        )
+    };
+    assert_eq!(border_of(&mut r, "c"), rest);
+    // The pointer on the body of `c`: its border is the hover color, in place (the box is not
+    // rebuilt for it: it has nothing live to show).
+    let on_c = r.title("c") + Vec2::new(0.0, 6.0);
+    r.moved(on_c);
+    r.gpu.update_n(3);
+    assert_eq!(
+        border_of(&mut r, "c"),
+        hover,
+        "the hovered node raises its border"
+    );
+    assert_eq!(border_of(&mut r, "b"), rest);
+    // Away from every node: back at rest.
+    r.moved(Vec2::new(700.0, 560.0));
+    r.gpu.update_n(3);
+    assert_eq!(border_of(&mut r, "c"), rest);
+    // A port under the pointer grows 20%.
+    let port = r.in_pos("b", "a");
+    r.moved(port);
+    r.gpu.update_n(3);
+    let scale = {
+        let w = r.gpu.world_mut();
+        let mut q = w.query::<(&PortDot, &UiTransform)>();
+        q.iter(w)
+            .find(|(d, _)| d.node == "b" && d.port == "a" && d.input)
+            .map(|(_, t)| t.scale)
+            .expect("the port")
+    };
+    assert_eq!(scale, Vec2::splat(1.2));
+}
+
+#[test]
+fn a_reroute_is_a_dot_with_both_ends_of_its_wires_at_its_center() {
+    let Some(mut r) = rig("reroute_dot", GRAPH) else {
+        return;
+    };
+    r.send(C::Connect {
+        from: prism_inspector_core::graph::Source::new("a", "out"),
+        to: Target::new("b", "a"),
+    });
+    r.step();
+    r.send(C::InsertReroute {
+        to: Target::new("b", "a"),
+        at: (160.0, 96.0),
+    });
+    r.gpu.update_n(3);
+    let id = r
+        .graph()
+        .nodes
+        .iter()
+        .find(|n| n.op == Op::Reroute)
+        .expect("a reroute")
+        .id
+        .clone();
+    let b = r.canvas().node_box(&id).unwrap().clone();
+    assert!(b.reroute);
+    assert_eq!(b.size, Vec2::splat(geom::REROUTE_SIZE));
+    // Both its ports sit on the dot, so the two wires meet there.
+    let center = r
+        .canvas()
+        .to_view(b.pos + Vec2::splat(geom::REROUTE_SIZE * 0.5));
+    assert_eq!(r.in_pos(&id, "v"), center);
+    assert_eq!(r.out_pos(&id, "out"), center);
+    // It has no title bar and no ports to show as text: the box is the dot and its glyph.
+    let named = {
+        let w = r.gpu.world_mut();
+        w.query::<&Name>()
+            .iter(w)
+            .any(|n| n.as_str() == format!("reroute {id}"))
+    };
+    assert!(named);
+    // The dot moves like a node (a click on it selects it); its sides start wires.
+    r.click(center);
+    assert_eq!(r.selected(), std::slice::from_ref(&id));
+    let before = r.at(&id);
+    r.drag(center, center + Vec2::new(40.0, 24.0));
+    let after = r.at(&id);
+    assert_eq!((after.0 - before.0, after.1 - before.1), (40.0, 24.0));
+}

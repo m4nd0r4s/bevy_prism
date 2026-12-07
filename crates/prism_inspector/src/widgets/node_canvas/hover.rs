@@ -110,7 +110,7 @@ fn port_tip(c: &NodeCanvas, node: &str, port: &str, input: bool) -> Option<Toolt
             .find(|w| w.to.node == node && w.to.port == port);
         let takes = match p.accepts {
             Accepts::Fixed(t) => short_ty(t),
-            Accepts::Number => "a number".to_string(),
+            Accepts::Number => "number".to_string(),
             _ => p.ty.map_or_else(|| "any".to_string(), short_ty),
         };
         let mut tip = Tooltip::new(format!("{port}  ·  {takes}"));

@@ -1666,3 +1666,76 @@ fn the_rock_graph_opens_in_the_editor() {
     );
     let _ = plain;
 }
+
+/// `UndoTo` goes to any step of the history in **one** command (one compile, one revision): the
+/// History tab's jump, prism-az1.71. And the count of steps ever recorded moves at the 100-step
+/// limit, where the depth does not (the Delete toast watches it).
+#[test]
+fn undo_to_jumps_to_a_step_in_one_command_and_steps_recorded_moves_at_the_limit() {
+    let (mut e, env) = open(GRAPH);
+    for i in 1..=5 {
+        e.apply(
+            C::Move {
+                nodes: vec![("k".into(), (10.0 * i as f32, 0.0))],
+                is_final: true,
+            },
+            &env,
+        );
+    }
+    let s = e.current().unwrap();
+    assert_eq!(s.depth(), (5, 0));
+    assert_eq!(s.steps_recorded(), 5);
+    let (revision, compiles) = (s.revision, s.compiles);
+    // Back to step 2 in one command.
+    let o = e.apply(C::UndoTo { applied: 2 }, &env);
+    assert!(matches!(o, Outcome::Done), "{o:?}");
+    let s = e.current().unwrap();
+    assert_eq!(s.depth(), (2, 3));
+    assert_eq!(s.graph.node("k").unwrap().at, (20.0, 0.0));
+    assert_eq!(s.revision, revision + 1, "one revision for the whole jump");
+    assert_eq!(s.compiles, compiles + 1, "one compile");
+    // Forward to the end, and past it (clamped).
+    e.apply(C::UndoTo { applied: 99 }, &env);
+    let s = e.current().unwrap();
+    assert_eq!(s.depth(), (5, 0));
+    assert_eq!(s.graph.node("k").unwrap().at, (50.0, 0.0));
+    // The history view and the command agree on the position.
+    assert_eq!(e.history_view("materials/tools.pgraph").applied, 5);
+    // At the limit the depth stops at 100 and the count of steps goes on.
+    for i in 0..110 {
+        e.apply(
+            C::Move {
+                nodes: vec![("k".into(), (100.0 + i as f32, 0.0))],
+                is_final: true,
+            },
+            &env,
+        );
+    }
+    let s = e.current().unwrap();
+    assert_eq!(s.depth().0, 100, "the limit");
+    assert_eq!(s.steps_recorded(), 115, "but every step was counted");
+}
+
+/// `Compiled::animated` reaches the session: the nodes downstream of `Time` (M3).
+#[test]
+fn a_session_knows_which_nodes_are_animated() {
+    let (e, _) = open(
+        r#"Graph(
+        version: 1, kind: Surface, name: "anim", settings: (model: Unlit), properties: [],
+        nodes: [
+            (id: "t", op: Time, at: (0, 0)),
+            (id: "m", op: Mul, in: (a: From("t"), b: Const(2.0)), at: (200, 0)),
+            (id: "k", op: Const(0.5), at: (0, 100)),
+            (id: "out", op: SurfaceOutput, in: (roughness: From("m"), metallic: From("k")), at: (400, 0)),
+        ],
+    )"#,
+    );
+    let animated: Vec<&str> = e
+        .current()
+        .unwrap()
+        .animated
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(animated, ["m", "out", "t"]);
+}

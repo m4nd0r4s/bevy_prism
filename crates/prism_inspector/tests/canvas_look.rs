@@ -194,10 +194,7 @@ fn pictures() {
     let all = Crop::Rect(l.canvas_rect());
     save(&mut l, "texture_chain_selected", all);
     // A node close up (zoom 2): the chrome, the ports, the fields, the preview's buttons.
-    let at = {
-        let b = l.canvas().node_box("blend").unwrap().pos;
-        b
-    };
+    let at = l.canvas().node_box("blend").unwrap().pos;
     l.view(2.0, Vec2::new(300.0, 120.0) - at * 2.0);
     let all = Crop::Rect(Rect::from_corners(
         Vec2::new(200.0, 60.0),
@@ -267,6 +264,26 @@ fn pictures() {
     let at = l.input(&wire.to.node, &wire.to.port);
     l.ui.move_to(at);
     l.ui.wait_frames(45);
+    {
+        use prism_inspector::widgets::kit::TooltipState;
+        let st = l.ui.world().resource::<TooltipState>();
+        let ents = st.entities();
+        eprintln!(
+            "DBG tooltip visible {} target {:?} entities {:?} hovered {:?}",
+            st.is_visible(),
+            st.target(),
+            ents,
+            l.ui.hovered()
+        );
+        if let Some((a, b)) = ents {
+            let w = l.ui.world();
+            eprintln!(
+                "DBG anchor {:?} bubble {:?}",
+                w.get::<Node>(a).map(|n| (n.left, n.top, n.width, n.height)),
+                w.get::<Node>(b).map(|n| n.display)
+            );
+        }
+    }
     let all = Crop::Rect(l.canvas_rect());
     save(&mut l, "port_tooltip", all);
     // A context menu on a node.

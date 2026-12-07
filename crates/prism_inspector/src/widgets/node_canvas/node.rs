@@ -1081,9 +1081,15 @@ pub(super) fn spawn_node(
         ChildOf(header),
     ));
     let room = NODE_W - 28.0 - geom::COLLAPSE_FROM_RIGHT - 12.0;
-    let title = fit_text(&info.title, room, 13.0);
+    // (Semibold Inter is wider than the 0.54 em of the regular weight.)
+    let title_w = |s: &str| text_w(s, 13.0, false) * 1.12;
+    let title = if title_w(&info.title) <= room {
+        info.title.clone()
+    } else {
+        fit_text(&info.title, room / 1.12, 13.0)
+    };
     let mut t = commands.spawn((
-        Text::new(title),
+        Text::new(title.clone()),
         font(theme, TextRole::BodyStrong),
         LineHeight::Px(geom::HEADER_H - BORDER * 2.0),
         TextColor(theme.color(&token::NODE_TITLE)),
@@ -1097,13 +1103,16 @@ pub(super) fn spawn_node(
     ));
     if let Some(label) = &info.label {
         // The author's label follows the title, in the tertiary color (the op is not lost).
-        let left = (room - text_w(&info.title, 13.0, false)).max(0.0);
-        let shown = fit_text(label, left, 11.0);
-        t.with_child((
-            TextSpan::new(format!("  {shown}")),
-            font(theme, TextRole::Caption),
-            TextColor(theme.color(&token::TEXT_TERTIARY)),
-        ));
+        let left = room - title_w(&title) - 10.0;
+        // Room for at least a few letters, else the title has the bar to itself.
+        if left >= 30.0 {
+            let shown = fit_text(label, left, 11.0);
+            t.with_child((
+                TextSpan::new(format!("  {shown}")),
+                font(theme, TextRole::Caption),
+                TextColor(theme.color(&token::TEXT_TERTIARY)),
+            ));
+        }
     }
     // The chevron and the eye.
     let icon_at = |center: Vec2| Node {

@@ -708,16 +708,24 @@ fn sync_overlay(
     }
 }
 
-/// `Esc` closes the overlay, unless the palette is open (it closes first).
+/// `Esc` closes the overlay, unless the palette or a context menu is open (it closes first: the
+/// menu closes in the same frame, so one that was open a frame ago counts).
 fn overlay_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     nodes_ui: Res<NodesUi>,
     palettes: Query<&Palette>,
+    menus: Query<(), With<crate::widgets::kit::menu::MenuRoot>>,
+    mut menu_was_open: Local<bool>,
     mut out: MessageWriter<NodesUiCommand>,
 ) {
+    let menu_open = !menus.is_empty();
+    // (The replace first: `||` would skip it while a menu is open.)
+    let was_open = std::mem::replace(&mut *menu_was_open, menu_open);
+    let menu_counts = menu_open || was_open;
     let Some(keys) = keys else { return };
     if nodes_ui.canvas_open
         && keys.just_pressed(KeyCode::Escape)
+        && !menu_counts
         && !palettes.iter().any(|p| p.open)
     {
         out.write(NodesUiCommand::CloseCanvas);
