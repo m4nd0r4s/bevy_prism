@@ -174,16 +174,18 @@ type Rows = (String, u32, Vec<(f32, f32, f32)>);
 type Anim = (String, bool, u32, u32, Vec<(f32, f32, f32)>);
 /// A row with a function run before each frame: the label, the frames, the frame it is at, the
 /// function and the samples.
-type Each = (String, u32, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>, Vec<(f32, f32, f32)>);
+type EachFn = Box<dyn Fn(&mut World, u32) + Send + Sync>;
+type CheckFn = Box<dyn Fn(&mut World, &Table) + Send + Sync>;
+type Each = (String, u32, u32, EachFn, Vec<(f32, f32, f32)>);
 
 enum Step {
     Wait(u32),
     Do(Box<dyn Fn(&mut World) + Send + Sync>),
     /// Runs the function before every one of `n` measured frames (a row that does something each
     /// frame: a guide drawn, a view moved).
-    Each(String, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>),
+    Each(String, u32, EachFn),
     /// Asserts against the rows measured so far.
-    Check(Box<dyn Fn(&mut World, &Table) + Send + Sync>),
+    Check(CheckFn),
     Measure(String, u32),
     Animate(String, bool, u32),
     Exit,
