@@ -1684,6 +1684,32 @@ pub(crate) fn style(
     }
 }
 
+/// A double click on a blackboard row asked for the cursor in the property's name: puts it there
+/// as soon as the field exists (the inspector builds it a frame after the selection).
+pub(crate) fn focus_rename(
+    mut nodes_ui: ResMut<NodesUi>,
+    controls: Query<(Entity, &crate::widgets::node_canvas::controls::NodeControl)>,
+    focus: Option<ResMut<bevy::input_focus::InputFocus>>,
+    mut waited: Local<u32>,
+) {
+    let Some(name) = nodes_ui.rename.clone() else {
+        *waited = 0;
+        return;
+    };
+    let found = controls.iter().find_map(|(e, c)| {
+        matches!(&c.target, ControlTarget::PropName { name: n } if *n == name).then_some(e)
+    });
+    *waited += 1;
+    match (found, focus) {
+        (Some(e), Some(mut f)) => {
+            f.set(e, bevy::input_focus::FocusCause::Navigated);
+            nodes_ui.rename = None;
+        }
+        _ if *waited > 60 => nodes_ui.rename = None,
+        _ => {}
+    }
+}
+
 // ---- observers ---------------------------------------------------------------------------------
 
 fn on_tab_click(

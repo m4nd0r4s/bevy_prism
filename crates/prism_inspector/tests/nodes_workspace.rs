@@ -382,8 +382,21 @@ fn a_property_of_the_blackboard_is_edited_and_deleted_in_the_inspector() {
     open_nodes(&mut ui, 3);
     open_graph(&mut ui, "materials/small.pgraph");
     open_workspace(&mut ui);
-    ui.click("nodes.blackboard.row.gain");
-    ui.wait_frames(4);
+    // A double click on the row puts the cursor in the name field of the inspector (a rename).
+    let r = ui.rect("nodes.blackboard.row.gain");
+    ui.double_click_at(Vec2::new(r.min.x + 50.0, r.center().y));
+    ui.wait_frames(8);
+    let name_field = control(
+        &mut ui,
+        ControlTarget::PropName {
+            name: "gain".into(),
+        },
+    );
+    assert_eq!(
+        ui.world().resource::<bevy::input_focus::InputFocus>().get(),
+        Some(name_field),
+        "a double click renames: the name field has the focus"
+    );
     let d = control(
         &mut ui,
         ControlTarget::Prop {
@@ -747,7 +760,8 @@ fn the_toolbar_saves_undoes_pauses_and_toggles_the_view() {
 
 // ---- the pictures of the docs ------------------------------------------------------------------
 
-/// `docs/ux/img/u7/*.png` (the test rig, one picture per feature):
+/// `docs/ux/img/u7/rig_*.png` (the test rig: the Graphs list, the workspace at 1600 and the narrow
+/// window of 1280; the windowed example writes the other pictures):
 ///
 ///   cargo test -p prism_inspector --test nodes_workspace pictures -- --ignored --nocapture
 #[test]
@@ -755,60 +769,45 @@ fn the_toolbar_saves_undoes_pauses_and_toggles_the_view() {
 fn pictures() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/ux/img/u7");
     let save = |ui: &mut UiDriver, name: &str| {
+        // (The rig has no shaders for the previews' pipelines: its toasts are not the picture.)
+        ui.world_mut()
+            .resource_scope(|w, mut t: Mut<prism_inspector::widgets::kit::Toasts>| {
+                let mut c = w.commands();
+                t.clear(&mut c);
+            });
+        ui.wait_frames(6);
         let img = ui.snapshot();
         let p = dir.join(format!("{name}.png"));
         img.save_png(&p).expect("writes");
         println!("SHOT {}", p.display());
     };
-    let Some(mut ui) = workspace_rig("ws_pictures", Vec2::new(1600.0, 1000.0), 1.0, FILES) else {
-        return;
-    };
-    open_nodes(&mut ui, 3);
-    // The Graphs list.
-    open_graph(&mut ui, CHAIN_PATH);
-    ui.wait_frames(20);
-    save(&mut ui, "graphs_list");
-    open_workspace(&mut ui);
-    ui.wait_frames(50);
-    save(&mut ui, "workspace_texture_chain");
-    // A node selected: the inspector of the mockup.
-    select(&mut ui, &["blend"]);
-    ui.wait_frames(40);
-    save(&mut ui, "inspector_node");
-    // The main preview, cropped.
-    let r = ui.rect("nodes.preview");
-    let img = ui.snapshot();
-    let _ = (r, img);
-    // The graph tab.
-    ui.click("nodes.inspector.tab.graph");
-    ui.wait_frames(10);
-    save(&mut ui, "inspector_graph");
-    ui.click("nodes.inspector.tab.node");
-    // A wire.
-    ui.world_mut()
-        .write_message(NodesPanelCommand::SelectWires {
-            wires: vec![Target::new("out", "base_color")],
-            extend: false,
-        });
-    ui.wait_frames(20);
-    save(&mut ui, "inspector_wire");
-    // A property.
-    ui.click("nodes.blackboard.row.tint");
-    ui.wait_frames(20);
-    save(&mut ui, "inspector_property");
-    // The peek.
-    ui.hold(&[KeyCode::Backslash]);
-    ui.wait_frames(10);
-    save(&mut ui, "peek");
-    ui.release_keys(&[KeyCode::Backslash]);
-    ui.wait_frames(5);
-    // The drawer with a problem.
-    open_graph_with_error(&mut ui, "materials/broken.pgraph");
-    ui.wait_frames(40);
-    save(&mut ui, "drawer_problem");
-    // The Code tab.
-    select(&mut ui, &["out"]);
-    ui.click("nodes.drawer.tab.code");
-    ui.wait_frames(20);
-    save(&mut ui, "drawer_code");
+    for (name, size) in [
+        ("1600", Vec2::new(1600.0, 1000.0)),
+        ("narrow_1280", Vec2::new(1280.0, 800.0)),
+    ] {
+        let Some(mut ui) = workspace_rig("ws_pictures", size, 1.0, FILES) else {
+            return;
+        };
+        open_nodes(&mut ui, 3);
+        open_graph(&mut ui, CHAIN_PATH);
+        ui.wait_frames(20);
+        if name == "1600" {
+            save(&mut ui, "rig_graphs_list");
+        }
+        open_workspace(&mut ui);
+        let v = ui
+            .world()
+            .resource::<NodesUi>()
+            .overlay
+            .unwrap()
+            .canvas
+            .viewport;
+        if let Some(mut c) = ui.world_mut().get_mut::<NodeCanvas>(v) {
+            c.cancel_frame_all();
+            c.set_view(0.85, Vec2::new(30.0, 20.0));
+        }
+        select(&mut ui, &["blend"]);
+        ui.wait_frames(40);
+        save(&mut ui, &format!("rig_workspace_{name}"));
+    }
 }

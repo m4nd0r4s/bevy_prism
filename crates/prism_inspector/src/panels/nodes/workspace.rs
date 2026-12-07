@@ -165,6 +165,11 @@ pub enum WsAction {
     Close,
 }
 
+/// The pill with the graph's kind and size: it goes when the workspace is narrow (the name keeps
+/// the room).
+#[derive(Component)]
+pub struct KindPill;
+
 /// A text of the toolbar that follows the graph.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TbText {
@@ -391,7 +396,8 @@ fn spawn_toolbar(c: &mut Commands, theme: &PrismTheme, parent: Entity) -> Entity
         ChildOf(crumb),
     ));
     spawn_dot(c, theme, crumb, TbDot::Dirty);
-    spawn_pill(c, theme, bar, "", TbText::Kind);
+    let kind = spawn_pill(c, theme, bar, "", TbText::Kind);
+    c.entity(kind).try_insert(KindPill);
     c.spawn((
         Node {
             flex_grow: 1.0,
@@ -1098,6 +1104,8 @@ pub(crate) fn sync_workspace(
     mut vis: Query<&mut Visibility>,
     mut canvases: Query<&mut NodeCanvas>,
     mut views: ToolbarViews,
+    computed: Query<&ComputedNode>,
+    pills: Query<Entity, With<KindPill>>,
     mut commands: Commands,
     mut loaded: Local<bool>,
 ) {
@@ -1154,6 +1162,22 @@ pub(crate) fn sync_workspace(
             &mut n.border_radius,
             BorderRadius::all(Val::Px(if inset == 0.0 { 0.0 } else { 8.0 })),
         );
+    }
+    // The kind pill gives way to the name when the workspace is narrow.
+    let width = computed
+        .get(o.root)
+        .map_or(f32::MAX, |c| c.size().x * c.inverse_scale_factor());
+    for e in &pills {
+        if let Ok(mut n) = nodes.get_mut(e) {
+            set(
+                &mut n.display,
+                if width < 1000.0 {
+                    Display::None
+                } else {
+                    Display::Flex
+                },
+            );
+        }
     }
     // The peek: everything is hidden, the scene shows (the zone beside it stays).
     if let Ok(mut v) = vis.get_mut(o.root) {

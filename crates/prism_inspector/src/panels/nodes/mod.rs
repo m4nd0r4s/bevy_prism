@@ -125,6 +125,9 @@ pub struct NodesUi {
     pub property: Option<String>,
     /// The blackboard's filter text.
     pub filter: String,
+    /// A double click on a blackboard row asks for the cursor in the property's name field (the
+    /// inspector puts it there once the field exists).
+    pub rename: Option<String>,
     /// The blackboard lists only the properties no node uses.
     pub unused_only: bool,
     /// Categories the author closed or opened (by id), in the blackboard and the inspector.
@@ -152,6 +155,7 @@ impl Default for NodesUi {
             inspector_tab: InspectorTab::Node,
             property: None,
             filter: String::new(),
+            rename: None,
             unused_only: false,
             open: std::collections::BTreeMap::new(),
             layout_dirty_since: None,
@@ -410,6 +414,7 @@ pub(crate) fn build(app: &mut App) {
                 inspector::update,
                 main_preview::update,
                 drawer::update,
+                inspector::focus_rename.after(inspector::update),
                 workspace::persist_layout,
             )
                 .after(crate::shell::pages::drive)

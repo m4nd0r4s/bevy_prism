@@ -1622,6 +1622,7 @@ fn build(s: &mut EditorScript) {
     // 7c. The graph workspace (session U7): a graph built with the blackboard, the inspector and
     // the quick-add only.
     u7_workspace(&mut add);
+    u7_pictures(&mut add);
     // 8. Esc closes the workspace.
     add(
         8,
@@ -2029,4 +2030,196 @@ fn u7_workspace(add: &mut dyn FnMut(u32, Step)) {
 struct U7Ids {
     prop: String,
     sat: String,
+}
+
+/// A graph with a type error on `out.roughness` (a Color into an f32), for the drawer's picture.
+const U7_BROKEN: &str = r#"Graph(
+    version: 1, kind: Surface, contract: "surface@1", name: "u7_broken", host: None,
+    settings: (model: Unlit, blend: Opaque, cull: Back, double_sided: false, prepass: true, shadows: true),
+    properties: [Param(name: "gain", ty: F32, default: 1.0, ui: Range(0.0, 2.0))],
+    nodes: [
+        (id: "k", op: Const(Rgba(1.0, 0.0, 0.0, 1.0)), at: (0, 0)),
+        (id: "out", op: SurfaceOutput, in: (roughness: From("k")), at: (300, 0)),
+    ],
+)
+"#;
+
+/// The pictures of the workspace (`PRISM_INSPECTOR_SHOTS=<folder>`): the texture chain of the
+/// mockup, the inspector on a node, on the graph and on a wire, a blackboard row in the air, the
+/// main preview with a pinned node, the drawer with a problem, the peek and a narrow window.
+fn u7_pictures(add: &mut dyn FnMut(u32, Step)) {
+    use bevy_prism::inspector::panels::nodes::blackboard::BlackboardRow;
+    use bevy_prism::inspector::panels::nodes::{InspectorTab, WsDrawerTab};
+    use bevy_prism::inspector_core::graph::Target;
+    add(
+        4,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Open { path: CHAIN.into() });
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(PreviewCommand::SetContinuous(true));
+        }),
+    );
+    add(
+        150,
+        Box::new(|w| {
+            clear_toasts(w);
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.cancel_frame_all();
+                c.set_view(0.92, Vec2::new(40.0, 30.0));
+            }
+            w.write_message(NodesUiCommand::DrawerTab(WsDrawerTab::Problems));
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u7-workspace-texture-chain");
+            w.write_message(NodesPanelCommand::Select {
+                nodes: vec!["blend".into()],
+                extend: false,
+            });
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            shot(w, "u7-inspector-node");
+            w.write_message(NodesUiCommand::InspectorTab(InspectorTab::Graph));
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            shot(w, "u7-inspector-graph");
+            w.write_message(NodesUiCommand::InspectorTab(InspectorTab::Node));
+            w.write_message(NodesPanelCommand::SelectWires {
+                wires: vec![Target::new("out", "base_color")],
+                extend: false,
+            });
+        }),
+    );
+    add(
+        30,
+        Box::new(|w| {
+            shot(w, "u7-inspector-wire");
+            w.write_message(NodesPanelCommand::Select {
+                nodes: vec!["blend".into()],
+                extend: false,
+            });
+            w.write_message(PreviewCommand::PreviewNode { node: Some("blend".into()) });
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u7-main-preview");
+            w.write_message(PreviewCommand::PreviewNode { node: None });
+        }),
+    );
+    // A blackboard row in the air: the ghost follows the pointer over the canvas.
+    let row_at = |w: &mut World| {
+        find::<BlackboardRow>(w, |r| r.name == "tint")
+            .map_or(Vec2::ZERO, |e| ui_center(w, e) - Vec2::new(70.0, 0.0))
+    };
+    add(
+        20,
+        Box::new(move |w| {
+            let p = row_at(w);
+            real_move(w, p);
+            w.insert_resource(DragStart(p));
+        }),
+    );
+    add(
+        3,
+        Box::new(|w| {
+            let p = w.resource::<DragStart>().0;
+            real_button(w, p, PointerButton::Primary, true);
+        }),
+    );
+    for k in 1..=6 {
+        add(
+            3,
+            Box::new(move |w| {
+                let a = w.resource::<DragStart>().0;
+                let b = canvas_origin(w) + canvas(w).size * Vec2::new(0.45, 0.62);
+                real_move(w, a + (b - a) * (k as f32 / 6.0));
+            }),
+        );
+    }
+    add(
+        12,
+        Box::new(|w| {
+            shot(w, "u7-blackboard-drag");
+        }),
+    );
+    add(
+        6,
+        Box::new(|w| {
+            let at = w.get_resource::<RealAt>().map_or(Vec2::ZERO, |p| p.0);
+            real_button(w, at, PointerButton::Primary, false);
+        }),
+    );
+    // The drawer with a problem.
+    add(
+        20,
+        Box::new(|w| {
+            w.write_message(NodesPanelCommand::Undo);
+            let g = prism_nodes::parse(U7_BROKEN).expect("parses");
+            w.write_message(NodesPanelCommand::OpenGraph {
+                path: "materials/u7_broken.pgraph".into(),
+                graph: Box::new(g),
+            });
+        }),
+    );
+    add(
+        90,
+        Box::new(|w| {
+            clear_toasts(w);
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.set_view(1.0, Vec2::new(120.0, 60.0));
+            }
+            shot(w, "u7-drawer-problem");
+        }),
+    );
+    // The peek: the workspace out of the way.
+    add(
+        12,
+        Box::new(|w| {
+            w.write_message(NodesUiCommand::Peek(true));
+        }),
+    );
+    add(
+        20,
+        Box::new(|w| {
+            shot(w, "u7-peek");
+            w.write_message(NodesUiCommand::Peek(false));
+        }),
+    );
+    // A narrow window.
+    add(
+        12,
+        Box::new(|w| {
+            let mut q = w.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+            for mut win in q.iter_mut(w) {
+                win.resolution.set(1280.0, 800.0);
+            }
+        }),
+    );
+    add(
+        60,
+        Box::new(|w| {
+            clear_toasts(w);
+            shot(w, "u7-narrow-1280");
+            let mut q = w.query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+            for mut win in q.iter_mut(w) {
+                win.resolution.set(1400.0, 860.0);
+            }
+            w.write_message(PreviewCommand::SetContinuous(false));
+        }),
+    );
+    add(30, Box::new(|_| {}));
 }

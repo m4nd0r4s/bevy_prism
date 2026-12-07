@@ -693,6 +693,7 @@ fn on_row_click(
     parents: Query<&ChildOf>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     editor: Res<GraphEditor>,
+    mut nodes_ui: ResMut<NodesUi>,
     mut out: MessageWriter<NodesPanelCommand>,
     mut ui: MessageWriter<NodesUiCommand>,
 ) {
@@ -720,6 +721,10 @@ fn on_row_click(
         return;
     }
     ui.write(NodesUiCommand::SelectProperty(Some(row.name.clone())));
+    // A double click renames: the cursor goes to the name field of the inspector.
+    if ev.count >= 2 {
+        nodes_ui.rename = Some(row.name.clone());
+    }
 }
 
 /// `+`: the kinds.
