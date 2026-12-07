@@ -111,6 +111,7 @@ impl Plugin for InspectorWidgetsPlugin {
                     gradient_editor::focus_rings,
                     tabs::style_tabs,
                     virtual_table::fill_cells,
+                    virtual_table::style_selected,
                     virtual_table::sync_scrollbars,
                     plot::sync_plots,
                     texture_view::sync_view_materials::<TextureViewMaterial>,

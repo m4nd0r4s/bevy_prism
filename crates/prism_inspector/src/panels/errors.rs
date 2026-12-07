@@ -139,6 +139,7 @@ impl ProblemsPanel {
 
 #[derive(Clone, Copy, Debug)]
 struct Toolbar {
+    group: Entity,
     counts: Entity,
 }
 
@@ -232,7 +233,7 @@ pub(crate) fn attach(world: &mut World) {
                 out.write(InspectorCommand::ClearErrors);
             },
         );
-        Toolbar { counts }
+        Toolbar { group, counts }
     };
     q.apply(world);
     world.resource_mut::<ProblemsPanel>().toolbar = Some(toolbar);
@@ -333,6 +334,7 @@ pub(crate) fn update(
     diagnostics: Option<Res<GraphDiagnostics>>,
     mut lists: Query<&mut ItemList>,
     mut texts: Query<&mut Text, With<CountsText>>,
+    mut chips: Query<&mut crate::widgets::kit::ChipButton>,
     children: Query<&Children>,
 ) {
     let (Some(list), Some(detail)) = (ui.list(Panel::Errors), ui.details(Panel::Errors)) else {
@@ -396,6 +398,12 @@ pub(crate) fn update(
         panel.list_key = Some(key);
     }
     panel.rows = rows;
+    if let Some(tb) = panel.toolbar
+        && let Ok(mut c) = chips.get_mut(tb.group)
+        && c.on != panel.grouped
+    {
+        c.on = panel.grouped;
+    }
     if let Some(tb) = panel.toolbar
         && let Ok(mut t) = texts.get_mut(tb.counts)
     {

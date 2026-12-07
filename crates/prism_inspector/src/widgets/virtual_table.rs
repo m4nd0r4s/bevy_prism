@@ -26,6 +26,10 @@ pub struct VirtualTable {
     pub columns: Vec<String>,
     /// Width of each column (px); the last one stretches.
     pub widths: Vec<f32>,
+    /// Columns whose text is aligned to the right (numbers); the missing ones are left aligned.
+    pub right: Vec<bool>,
+    /// The selected row (an absolute index): its slot is tinted while it is in the window.
+    pub selected: Option<u64>,
 }
 
 impl VirtualTable {
@@ -114,6 +118,21 @@ pub fn spawn_virtual_table(
     rows: u64,
     visible: usize,
 ) -> Entity {
+    spawn_virtual_table_aligned(commands, fonts, parent, columns, widths, &[], rows, visible)
+}
+
+/// [`spawn_virtual_table`] with the columns in `right` aligned to the right (numbers).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_virtual_table_aligned(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    columns: &[&str],
+    widths: &[f32],
+    right: &[bool],
+    rows: u64,
+    visible: usize,
+) -> Entity {
     let table = commands
         .spawn((
             VirtualTable {
@@ -122,6 +141,8 @@ pub fn spawn_virtual_table(
                 visible,
                 columns: columns.iter().map(|s| s.to_string()).collect(),
                 widths: widths.to_vec(),
+                right: right.to_vec(),
+                selected: None,
             },
             VirtualTableData::default(),
             Node {
@@ -152,7 +173,7 @@ pub fn spawn_virtual_table(
             .id();
         for (c, title) in columns.iter().enumerate() {
             commands
-                .spawn((cell_node(widths, c, ncol), ChildOf(header)))
+                .spawn((cell_node(widths, right, c, ncol), ChildOf(header)))
                 .with_child(text(fonts, *title, TextStyle::MonoDim));
         }
     }
@@ -163,8 +184,10 @@ pub fn spawn_virtual_table(
                 Button,
                 Node {
                     height: Val::Px(row_h),
+                    border: UiRect::left(Val::Px(2.0)),
                     ..row(0.0)
                 },
+                BorderColor::all(Color::NONE),
                 ChildOf(table),
             ))
             .observe(on_row_activate)
@@ -174,7 +197,7 @@ pub fn spawn_virtual_table(
         }
         for column in 0..ncol {
             commands
-                .spawn((cell_node(widths, column, ncol), ChildOf(r)))
+                .spawn((cell_node(widths, right, column, ncol), ChildOf(r)))
                 .with_child((
                     TableCell {
                         table,
@@ -188,13 +211,21 @@ pub fn spawn_virtual_table(
     table
 }
 
-fn cell_node(widths: &[f32], c: usize, n: usize) -> Node {
+fn cell_node(widths: &[f32], right: &[bool], c: usize, n: usize) -> Node {
     let w = widths.get(c).copied().unwrap_or(80.0);
+    // The last column takes what is left, unless numbers are aligned to the right: a number
+    // that far from its neighbors is not read with them.
+    let stretch = c + 1 == n && !right.iter().any(|&r| r);
     Node {
-        width: if c + 1 == n { Val::Auto } else { Val::Px(w) },
-        flex_grow: if c + 1 == n { 1.0 } else { 0.0 },
+        justify_content: if right.get(c).copied().unwrap_or(false) {
+            JustifyContent::FlexEnd
+        } else {
+            JustifyContent::FlexStart
+        },
+        width: if stretch { Val::Auto } else { Val::Px(w) },
+        flex_grow: if stretch { 1.0 } else { 0.0 },
         // Fixed columns do not shrink when the last one has long text.
-        flex_shrink: if c + 1 == n { 1.0 } else { 0.0 },
+        flex_shrink: if stretch { 1.0 } else { 0.0 },
         min_width: Val::Px(0.0),
         padding: UiRect::horizontal(Val::Px(4.0)),
         overflow: Overflow::clip(),
@@ -261,6 +292,27 @@ pub(crate) fn fill_cells(
             if txt.0 != v {
                 txt.0 = v.to_string();
             }
+        }
+    }
+}
+
+/// Marks the slot that shows the selected row ([`VirtualTable::selected`]) with an accent edge.
+pub(crate) fn style_selected(
+    theme: Option<Res<crate::theme::PrismTheme>>,
+    tables: Query<&VirtualTable>,
+    mut rows: Query<(&TableRow, &mut BorderColor)>,
+) {
+    let Some(theme) = theme else { return };
+    let accent = BorderColor::all(theme.color(crate::theme::token::ACCENT_COMPUTE));
+    for (r, mut border) in &mut rows {
+        let Ok(t) = tables.get(r.table) else { continue };
+        let want = if t.selected == Some(t.first + r.slot as u64) {
+            accent
+        } else {
+            BorderColor::all(Color::NONE)
+        };
+        if *border != want {
+            *border = want;
         }
     }
 }

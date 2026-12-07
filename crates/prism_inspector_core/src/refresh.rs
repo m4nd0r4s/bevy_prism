@@ -452,7 +452,26 @@ type JobQuery<'a> = (
     Has<Paused>,
     Has<Quarantined>,
     Option<&'a Dispatch>,
+    Has<crate::command::InspectorPaused>,
 );
+
+/// How many axes a dispatch uses (1 to 3): the thread inspector asks for as many coordinates.
+fn dispatch_dims(d: Option<&Dispatch>) -> u8 {
+    let axes = |v: UVec3| {
+        if v.z > 1 {
+            3
+        } else if v.y > 1 {
+            2
+        } else {
+            1
+        }
+    };
+    match d {
+        Some(Dispatch::Threads(v) | Dispatch::Workgroups(v)) => axes(*v),
+        Some(Dispatch::PerPixel(_)) => 2,
+        _ => 1,
+    }
+}
 
 /// A dispatch as the job list shows it: `64 × 1 × 1 threads`, `1,000,000 elements`.
 fn describe_dispatch(world: &World, d: Option<&Dispatch>) -> String {
@@ -500,7 +519,7 @@ fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
     let mut out: Vec<JobEntry> = q
         .iter(world)
         .map(
-            |(entity, status, schedule, acc, paused, quarantined, dispatch)| {
+            |(entity, status, schedule, acc, paused, quarantined, dispatch, by_inspector)| {
                 let name = schedule
                     .map(|s| s.name.clone())
                     .filter(|n| !n.is_empty())
@@ -526,6 +545,8 @@ fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
                     name,
                     kind: acc.map_or_else(String::new, |a| a.kind_name.to_string()),
                     dispatch: describe_dispatch(world, dispatch),
+                    dispatch_dims: dispatch_dims(dispatch),
+                    paused_by_inspector: by_inspector,
                     status: status.clone(),
                     stage: schedule.filter(|s| s.scheduled).map(|s| s.stage),
                     per_view: acc.is_some_and(|a| a.scope == Scope::PerView),

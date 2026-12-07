@@ -403,22 +403,6 @@ pub(crate) fn select_material(world: &mut World, row: u64) {
     }
 }
 
-pub(crate) fn select_job(world: &mut World, row: u64) {
-    let model = world.resource::<prism_inspector_core::InspectorModel>();
-    if let Some(j) = model.jobs.get(row as usize) {
-        let c = InspectorUiCommand::SelectJob(j.entity);
-        world.write_message(c);
-    }
-}
-
-pub(crate) fn select_buffer(world: &mut World, row: u64) {
-    let model = world.resource::<prism_inspector_core::InspectorModel>();
-    if let Some(b) = model.buffers.get(row as usize) {
-        let c = InspectorUiCommand::SelectBuffer(b.id);
-        world.write_message(c);
-    }
-}
-
 pub(crate) fn select_texture(world: &mut World, row: u64) {
     let model = world.resource::<prism_inspector_core::InspectorModel>();
     if let Some(t) = model.textures.get(row as usize) {
@@ -452,8 +436,11 @@ pub(crate) fn build(app: &mut App) {
     app.init_resource::<InspectorUi>()
         .init_resource::<materials::MaterialsPanel>()
         .init_resource::<errors::ProblemsPanel>()
+        .init_resource::<compute::ComputePanel>()
+        .init_resource::<buffers::BuffersPanel>()
         .init_resource::<graph::DependenciesUi>()
         .add_observer(on_item_picked)
+        .add_observer(buffers::on_format)
         .add_observer(materials::on_number)
         .add_observer(materials::on_vector)
         .add_observer(materials::on_color)
@@ -493,12 +480,25 @@ pub(crate) fn build(app: &mut App) {
                 vfx::refresh_unsaved.run_if(vfx::vfx_present),
                 vfx::apply_commands.run_if(vfx::vfx_present),
                 (materials::update, materials::sync, materials::sync_save).chain(),
-                compute::update,
-                buffers::update,
                 textures::update,
                 graph::update,
                 errors::update,
                 save_as::update,
+            )
+                .in_set(crate::shell::UiSpan::Systems)
+                .after(apply_ui_commands)
+                .after(crate::shell::pages::drive)
+                .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
+        )
+        .add_systems(
+            Update,
+            (
+                compute::update,
+                compute::sync,
+                compute::keys,
+                buffers::update,
+                buffers::sync,
+                buffers::copy_keys,
             )
                 .in_set(crate::shell::UiSpan::Systems)
                 .after(apply_ui_commands)

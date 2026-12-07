@@ -158,6 +158,10 @@ pub struct JobEntry {
     pub kind: String,
     /// The dispatch size (`64 × 1 × 1 threads`, `4096 elements`), `—` without one.
     pub dispatch: String,
+    /// How many axes the dispatch uses (1 to 3).
+    pub dispatch_dims: u8,
+    /// Paused by the inspector (a click, `P`), not by the game: only these resume with *Step*.
+    pub paused_by_inspector: bool,
     /// State.
     pub status: JobStatus,
     /// Stage (explicit or inferred) in this frame's graph.

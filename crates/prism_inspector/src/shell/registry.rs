@@ -836,27 +836,46 @@ fn builtin(r: &mut PageRegistry) {
     r.add_page(
         page(Panel::Compute, "Compute", Group::Compute)
             .sub_title("Jobs")
-            .list(list(
-                &["job", "state", "stage", "ms"],
-                &[150.0, 70.0, 110.0],
-                crate::panels::LIST_ROWS,
-                panels::select_job,
-            ))
+            .list(ListSpec {
+                items: Some(ItemsSpec {
+                    id: "jobs.list",
+                    pillar: Pillar::Compute,
+                    chips: panels::compute::list_chips,
+                    visible: 6,
+                    noun: "jobs",
+                }),
+                ..list(
+                    &["job", "state", "stage", "ms"],
+                    &[150.0, 70.0, 110.0],
+                    crate::panels::LIST_ROWS,
+                    panels::compute::select_row,
+                )
+            })
             .empty(
                 Icon::Compute,
                 "No compute jobs are running",
                 "Jobs appear when a Dispatch entity exists.",
-            ),
+            )
+            .on_ready(panels::compute::attach),
     );
     r.add_page(
         page(Panel::Buffers, "Buffers", Group::Compute)
             .icon(Icon::Buffers)
-            .list(list(
-                &["buffer", "element", "len", "used by"],
-                &[110.0, 80.0, 70.0],
-                crate::panels::LIST_ROWS,
-                panels::select_buffer,
-            ))
+            .list(ListSpec {
+                items: Some(ItemsSpec {
+                    id: "buffers.list",
+                    pillar: Pillar::Compute,
+                    chips: panels::buffers::list_chips,
+                    visible: 5,
+                    noun: "buffers",
+                }),
+                ..list(
+                    &["buffer", "element", "len", "used by"],
+                    &[110.0, 80.0, 70.0],
+                    crate::panels::LIST_ROWS,
+                    panels::buffers::select_row,
+                )
+            })
             .empty(
                 Icon::Buffers,
                 "No buffers",

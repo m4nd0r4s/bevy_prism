@@ -961,6 +961,7 @@ pub(crate) fn register_defaults(app: &mut App) {
     );
 
     cmds.extend(details_commands());
+    cmds.extend(compute_page_commands());
     {
         let mut reg = app
             .world_mut()
@@ -1564,5 +1565,196 @@ fn history_commands(world: &World) -> Vec<Command> {
         .icon(Icon::History)
         .keywords("undo,steps,log,jump"),
     );
+    out
+}
+
+/// The commands of Compute, Buffers, Dependencies and Problems (prism-az1.51, session U9). They
+/// write what the page's controls write, so the same path is tested.
+fn compute_page_commands() -> Vec<Command> {
+    use crate::panels::buffers::{BuffersPanel, Export, export};
+    use crate::panels::errors::ProblemsPanel;
+    use crate::panels::nodes::drawer::fix_command;
+    let on = |p: Panel| move |w: &World| w.resource::<InspectorUi>().panel == p;
+    let compute = Group::Compute;
+    let mut out = vec![
+        Command::new("compute.pause_all", "Pause all jobs", |w: &mut World| {
+            let jobs: Vec<Entity> = w
+                .resource::<InspectorModel>()
+                .jobs
+                .iter()
+                .filter(|j| !j.paused)
+                .map(|j| j.entity)
+                .collect();
+            for e in jobs {
+                w.write_message(InspectorCommand::PauseJob(e));
+            }
+        })
+        .scope(Scope::Panel(compute))
+        .icon(Icon::Pause)
+        .pillar(Pillar::Compute)
+        .keywords("jobs,freeze,stop"),
+        Command::new("compute.resume_all", "Resume all jobs", |w: &mut World| {
+            let jobs: Vec<Entity> = w
+                .resource::<InspectorModel>()
+                .jobs
+                .iter()
+                .filter(|j| j.paused)
+                .map(|j| j.entity)
+                .collect();
+            for e in jobs {
+                w.write_message(InspectorCommand::ResumeJob(e));
+            }
+        })
+        .scope(Scope::Panel(compute))
+        .icon(Icon::Play)
+        .pillar(Pillar::Compute)
+        .keywords("jobs,continue,unpause"),
+        Command::new(
+            "compute.slowest",
+            "Select the slowest job",
+            |w: &mut World| {
+                let slowest = w
+                    .resource::<InspectorModel>()
+                    .jobs
+                    .iter()
+                    .filter(|j| j.gpu_ms.is_some())
+                    .max_by(|a, b| {
+                        a.gpu_ms
+                            .partial_cmp(&b.gpu_ms)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|j| j.entity);
+                if let Some(e) = slowest {
+                    w.write_message(InspectorUiCommand::SelectJob(e));
+                    w.write_message(InspectorUiCommand::Show(Panel::Compute));
+                }
+            },
+        )
+        .scope(Scope::Panel(compute))
+        .kind(Kind::Navigate)
+        .icon(Icon::Gauge)
+        .pillar(Pillar::Compute)
+        .keywords("longest,timing,dominates"),
+        Command::new("buffers.pin", "Buffer: Pin or unpin", |w: &mut World| {
+            let name = {
+                let ui = w.resource::<InspectorUi>();
+                w.resource::<InspectorModel>()
+                    .buffers
+                    .iter()
+                    .find(|b| Some(b.id) == ui.buffer)
+                    .map(|b| b.name.clone())
+            };
+            if let Some(n) = name {
+                let mut p = w.resource_mut::<BuffersPanel>();
+                if !p.pinned.remove(&n) {
+                    p.pinned.insert(n);
+                }
+            }
+        })
+        .scope(Scope::Panel(compute))
+        .icon(Icon::Pin)
+        .pillar(Pillar::Compute)
+        .enabled_if(on(Panel::Buffers))
+        .keywords("keep,top"),
+        Command::new(
+            "dependencies.fit",
+            "Dependencies: Fit the graph",
+            |w: &mut World| {
+                let mut q = w.query::<&mut crate::widgets::NodeCanvas>();
+                for mut c in q.iter_mut(w) {
+                    if c.read_only {
+                        c.request_frame_all();
+                    }
+                }
+            },
+        )
+        .scope(Scope::Panel(compute))
+        .shortcut("F")
+        .icon(Icon::Frame)
+        .pillar(Pillar::Compute)
+        .enabled_if(on(Panel::Graph)),
+        Command::new(
+            "problems.group",
+            "Problems: Group by source",
+            |w: &mut World| {
+                let mut p = w.resource_mut::<ProblemsPanel>();
+                p.grouped = !p.grouped;
+            },
+        )
+        .scope(Scope::Panel(Group::Problems))
+        .icon(Icon::Layers)
+        .pillar(Pillar::Tools)
+        .enabled_if(on(Panel::Errors)),
+        Command::message(
+            "problems.clear",
+            "Problems: Clear the collected errors",
+            InspectorCommand::ClearErrors,
+        )
+        .scope(Scope::Panel(Group::Problems))
+        .icon(Icon::Trash)
+        .pillar(Pillar::Tools)
+        .enabled_if(on(Panel::Errors)),
+        Command::new(
+            "problems.fix",
+            "Problems: Apply the fix of the selected problem",
+            |w: &mut World| {
+                let fix = {
+                    let p = w.resource::<ProblemsPanel>();
+                    p.selected
+                        .and_then(|k| p.rows.iter().find(|r| r.key == k))
+                        .and_then(|r| r.fix.clone())
+                };
+                if let Some(f) = fix {
+                    w.write_message(fix_command(&f));
+                }
+            },
+        )
+        .scope(Scope::Panel(Group::Problems))
+        .icon(Icon::Bolt)
+        .pillar(Pillar::Tools)
+        .keywords("repair,swizzle,quarantine")
+        .enabled_if(|w| {
+            let p = w.resource::<ProblemsPanel>();
+            w.resource::<InspectorUi>().panel == Panel::Errors
+                && p.selected
+                    .and_then(|k| p.rows.iter().find(|r| r.key == k))
+                    .is_some_and(|r| r.fix.is_some())
+        }),
+    ];
+    for (id, title, kind) in [
+        (
+            "buffers.copy_row",
+            "Buffer: Copy the selected row",
+            Export::Row,
+        ),
+        (
+            "buffers.copy_csv",
+            "Buffer: Copy the rows in view as CSV",
+            Export::CopyCsv,
+        ),
+        (
+            "buffers.export_csv",
+            "Buffer: Export the rows in view as CSV",
+            Export::Csv,
+        ),
+        (
+            "buffers.export_json",
+            "Buffer: Export the rows in view as JSON",
+            Export::Json,
+        ),
+    ] {
+        out.push(
+            Command::new(id, title, move |w: &mut World| export(w, kind))
+                .scope(Scope::Panel(compute))
+                .icon(if matches!(kind, Export::Csv | Export::Json) {
+                    Icon::Save
+                } else {
+                    Icon::Copy
+                })
+                .pillar(Pillar::Compute)
+                .keywords("table,data")
+                .enabled_if(on(Panel::Buffers)),
+        );
+    }
     out
 }
