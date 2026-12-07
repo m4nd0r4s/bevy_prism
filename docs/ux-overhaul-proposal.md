@@ -1667,6 +1667,7 @@ Session U8 (bead prism-az1.10, with .74, .75, .82 and .83): the authoring flow. 
 - The group frame, the note and the muted node match in kind; the note is one yellow card (no five pastels), the group's dots are small and appear only when it is selected, the muted node's hatch is coarser.
 - The Surface Output has the SURFACE caption, `FEATURES · OFF` and `+ N more ports`; the mockup's caption sits in a slightly larger type.
 - The inspector header has the docs link, the `...` menu, the mute row and `v4->v3` chips; the mute is a checkbox, not a switch, and the node header has no icon square color tint beyond the category.
+- `real_tidy-*-rock.png` show a Problems row (`the subgraph materials/lib/wet_grade.pgraph was not found`): the script opens the rock with `OpenGraph` from its file, which has no store for the subgraph; the graph in the app opens fine. The Tidy of the rock is 28% zoom: it is a 71-node graph about 7,000 units long.
 - The problem tooltip on a node (the mockup's red card on Swizzle) is U6's tooltip; the Fix button is in the drawer, not in the tooltip.
 
 ### Scripted checks changed
