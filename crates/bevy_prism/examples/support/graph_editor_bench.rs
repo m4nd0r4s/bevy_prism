@@ -246,6 +246,13 @@ fn budget(t: &Table, row: &str, base: &str, max: f32, what: &str) {
         b.2,
         r.1 - b.1
     );
+    // `PRISM_BENCH_SOFT=1` prints every row and keeps going when one is over (a loaded machine).
+    if std::env::var("PRISM_BENCH_SOFT").is_ok_and(|v| v == "1") {
+        if delta > max {
+            println!("BUDGET OVER (soft): {what}: {delta:+.2} ms over {base}, budget {max:+.2} ms");
+        }
+        return;
+    }
     assert!(delta <= max, "BUDGET FAILED: {what}: {delta:+.2} ms over {base}, budget {max:+.2} ms");
 }
 
@@ -672,6 +679,10 @@ fn preview_program() -> VecDeque<Step> {
     s.push_back(Wait(90));
     s.push_back(Measure("inspector alone (Nodes tab, nothing open)".into(), 240));
     s.push_back(Do(Box::new(|w| {
+        // The thumbnails' costs are the canvas's: the overlay mode is the canvas alone.
+        w.write_message(NodesUiCommand::SetMode(
+            bevy_prism::inspector::panels::nodes::WorkspaceMode::Overlay,
+        ));
         w.write_message(NodesPanelCommand::OpenGraph {
             path: "materials/bench.pgraph".into(),
             graph: Box::new(preview_graph()),
