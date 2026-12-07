@@ -6,7 +6,7 @@
 //! from barycenter sweeps over the layered graph (long wires get a virtual node per column they
 //! cross, so they take part in the ordering), the vertical position of every node is the
 //! closest one to the median of its neighbours that keeps the gaps (an isotonic regression per
-//! column), and everything is snapped to [`GRID`]. The members of a [`Group`](crate::Group) stay
+//! column), and everything is snapped to [`GRID`]. The members of a [`Group`] stay
 //! together as one unit inside a column. The result is a **pure function** of the graph's
 //! topology, the node sizes, the selection and the options: the current positions of the nodes
 //! are read only for the anchor of a selection, so `tidy` applied twice equals `tidy` applied

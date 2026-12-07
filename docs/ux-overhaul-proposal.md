@@ -1644,7 +1644,8 @@ Session U8 (bead prism-az1.10, with .74, .75, .82 and .83): the authoring flow. 
 | Tidy of 200 nodes (model) | at most 5 ms | 0.26 to 0.27 ms release (1.5 ms debug) |
 | Tidy of the rock's 71 nodes | no overlap | 0 overlaps, 0 backward wires; crossings 1,055 on the scattered input, 144 after |
 | Tidy of a shuffled 200-node DAG | crossings not worse | 13,433 before, 2,427 after |
-| Quick-add entities | at most 150 | see "Budgets" below (asserted by `the_quick_add_has_chips_favorites_and_stays_in_its_budget`) |
+| Quick-add entities | at most 150 | 138, open or closed (a pool; asserted by `the_quick_add_has_chips_favorites_and_stays_in_its_budget`) |
+| Quick-add opening frame | at most 2 ms | **not measured in release** (the debug rig shows about 10 ms for a whole UI frame); prism-az1.99 |
 | Fuzzy over the palette (352 entries) | at most 1 ms | asserted in `tests/quick_add.rs` (release 1 ms, debug 25 ms) |
 
 ### What differed from the plan
@@ -1676,13 +1677,23 @@ Session U8 (bead prism-az1.10, with .74, .75, .82 and .83): the authoring flow. 
 
 Added: `crates/prism_nodes/tests/golden/u8/{mute_passthrough.wesl,rock_graph_tidy.txt}`. Changed deliberately: see above.
 
-### Budgets, measured
-
-See the numbers table; the quick-add's entity count and the opening frame are printed by the budget test (`QUICK_ADD entities N, opening frame X ms`): recorded in the final report of the session.
-
 ### Gate
 
-See the report of the session (the table is in the commit message of the docs commit).
+The machine was at a load average of 12 to 16 (another session's process held a core), so the **full `none` test run was started and stopped** (25 of 176 suites in; it had found one real failure, below) and replaced by running every suite of the crates this session changes, plus the scripted checks, one chunk at a time with `scripts/gate.sh --base b7bb2c5 --configs <config> --steps <steps>`:
+
+| Config | Step | Result |
+|---|---|---|
+| none | fmt (47 files since b7bb2c5) | PASS |
+| none, inspector, 2d, inspector-2d | clippy | first run **FAIL** (three `too_many_arguments`, one `let_and_return` in a test), then PASS (40, 44, 43, 47 examples) |
+| none, inspector, 2d | doc | first run **FAIL** (a redundant link in `edit/layout.rs`), then PASS |
+| none, 2d | doctests | PASS |
+| (all configs) | tests | `prism_nodes`, `prism_inspector_core`, `prism_inspector` (38 suites), `prism_asset` (`graph_compile`, `graph_nodes`, `graph_data`, `graph_load`, `graph_hot`, `graph_canary --features graph`), `bevy_prism --test graph_rock`: PASS after three fixes (below). The rest of the workspace (about 130 suites in `none`) was **not re-run**: it does not touch what changed |
+| inspector | examples | `material_lab`, `grass`+check, `particle_curves`+check, `vfx_inspector`+check, `graph_basics`+check, `graph_editor`+check (232 s, 7000 frames) PASS |
+| 2d, inspector-2d | examples | `material2d`, `vfx_inspector` (+check) PASS |
+
+Failures the runs found, all fixed: `prism_asset::graph_compile::the_sample_has_one_text` (the three copies of `moss_stone.pgraph` must stay one text: the tidied layout went to all three), `prism_nodes::format::the_annotated_sample_loads_and_is_rewritten_canonically` (the annotated sample takes the tidied positions), `graph_tools` (the label control is no longer the last control: the mute switch follows it), and two U8 tests that assumed the old layouts (a wide window for the tidied chain, which is 2,720 units long and the canvas stops at a zoom of 0.25; a title point inside the view). The known load flakes did not show; `shell_palette` failed once for a real reason (the three key map commands) and was re-recorded.
+
+`debug`, `debug-area` and `debug-2d` were not run (U8 touches nothing behind `bevy_prism/debug`).
 
 ### What remains
 
