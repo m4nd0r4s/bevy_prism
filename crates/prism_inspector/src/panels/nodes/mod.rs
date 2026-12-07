@@ -326,6 +326,7 @@ fn apply_ui_commands(world: &mut World) {
 
 /// `Esc` closes the workspace, unless the palette or a context menu is open (it closes first: the
 /// menu closes in the same frame, so one that was open a frame ago counts).
+#[allow(clippy::too_many_arguments)]
 fn overlay_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     nodes_ui: Res<NodesUi>,

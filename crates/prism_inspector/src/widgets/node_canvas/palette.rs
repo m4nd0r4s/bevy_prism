@@ -1352,6 +1352,7 @@ fn set_display(nodes: &mut Query<&mut Node>, e: Entity, show: bool) {
 }
 
 /// Writes the list, the chips and the docs pane for what the popup shows now.
+#[allow(clippy::too_many_arguments)]
 fn draw(
     p: &Palette,
     theme: &PrismTheme,

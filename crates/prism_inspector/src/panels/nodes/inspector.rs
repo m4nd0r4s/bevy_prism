@@ -505,6 +505,7 @@ fn caption(c: &mut Commands, theme: &PrismTheme, parent: Entity, s: &str) {
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn header_card(
     c: &mut Commands,
     theme: &PrismTheme,

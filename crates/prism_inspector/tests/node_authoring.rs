@@ -538,10 +538,7 @@ fn the_quick_add_has_chips_favorites_and_stays_in_its_budget() {
         return;
     };
     let v = viewport(&ui);
-    let root = {
-        let e = ui.world().get::<NodeCanvas>(v).unwrap().palette;
-        e
-    };
+    let root = ui.world().get::<NodeCanvas>(v).unwrap().palette;
     // Entities under the popup (a pool: the same open or closed).
     let count = |ui: &mut UiDriver| {
         let w = ui.world_mut();
