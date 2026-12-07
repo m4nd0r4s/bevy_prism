@@ -216,6 +216,16 @@ pub struct PrismParticlesPlugin;
 
 impl Plugin for PrismParticlesPlugin {
     fn build(&self, app: &mut App) {
+        // The components a scene or an editor holds (`registry.schema`, prism-az1.100).
+        app.register_type::<ParticleEmitter>()
+            .register_type::<ParticleCollider>()
+            .register_type::<ForceField>()
+            .register_type::<ParticleDraw>()
+            .register_type::<ColliderShape>()
+            .register_type::<ForceKind>()
+            .register_type::<Falloff>()
+            .register_type::<ParticleLayers>()
+            .register_type::<Lod>();
         app.init_resource::<UserModules>();
         app.init_resource::<imports::UserModuleChecks>();
         app.add_systems(Update, imports::check_user_imports);

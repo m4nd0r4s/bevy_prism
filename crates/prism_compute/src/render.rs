@@ -1541,7 +1541,8 @@ fn flush_stage<const S: usize>(
 /// `#[view]`) nor render systems. For auxiliary cameras (presentation, debugging, UI) that must not
 /// repeat the main camera's compute work: a `#[view]` culling job, for example, would run again
 /// with that camera's frustum.
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Default)]
 pub struct NoPrismViewJobs;
 
 type CameraSkip = (RenderEntity, Has<NoPrismViewJobs>);

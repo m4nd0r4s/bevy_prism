@@ -161,7 +161,8 @@ impl PrismViewSlots {
 /// and point/spot light faces), before the shadow passes, with the shadow view in the `#[view]`.
 /// Without it, a `#[view]` job only runs in cameras. Only applies in `BeforePrepass` (the only
 /// stage before shadows). Each view's slot comes from `#[view(info)]`.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct RunInShadowViews;
 
 type CameraItem<'a> = (

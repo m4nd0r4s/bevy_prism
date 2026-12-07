@@ -140,7 +140,8 @@ impl ParticleEffect {
 
 /// An effect's counters read from the GPU ([`ParticleEffect::with_stats`]), all from the same
 /// frame.
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Default)]
 pub struct ParticleEffectStats {
     /// `FrameCount` of the frame read.
     pub frame: u32,

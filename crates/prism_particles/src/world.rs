@@ -58,7 +58,7 @@ pub const TELEPORT_DISTANCE: f32 = 10.0;
 
 /// A bit mask of layers (up to 32). A collider or force field and an emitter interact when their
 /// masks share a bit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Reflect)]
 pub struct ParticleLayers(pub u32);
 
 impl ParticleLayers {
@@ -90,7 +90,7 @@ impl Default for ParticleLayers {
 }
 
 /// The shape of a [`ParticleCollider`], in the entity's local space (the entity's scale applies).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub enum ColliderShape {
     /// A ball (the scale's largest component scales the radius).
     Sphere {
@@ -131,7 +131,8 @@ pub enum ColliderShape {
 ///     commands.spawn((ParticleCollider::plane(), Transform::IDENTITY));
 /// }
 /// ```
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component)]
 #[require(Transform)]
 pub struct ParticleCollider {
     /// The shape.
@@ -201,7 +202,7 @@ impl ParticleCollider {
 }
 
 /// The kinds of [`ForceField`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub enum ForceKind {
     /// Toward the center (positive strength) or away (negative), an acceleration in m/s².
     Point,
@@ -212,7 +213,8 @@ pub enum ForceKind {
 }
 
 /// How a field fades between its inner distance and its radius.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Reflect)]
+#[reflect(Default)]
 pub enum Falloff {
     /// Full strength up to the radius.
     None,
@@ -245,7 +247,8 @@ pub enum Falloff {
 ///     ));
 /// }
 /// ```
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component)]
 #[require(Transform)]
 pub struct ForceField {
     /// What the field does.

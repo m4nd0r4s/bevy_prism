@@ -84,7 +84,8 @@ pub fn decode_watch(w: &[u32]) -> Vec<(u32, WatchValue)> {
 /// commands.entity(job).insert(DebugWatch::labels(["velocity", "dist"]).log());
 /// # }
 /// ```
-#[derive(Component, Clone, Debug, Default)]
+#[derive(Component, Clone, Debug, Default, Reflect)]
+#[reflect(Component, Default)]
 pub struct DebugWatch {
     /// Name of each slot (index = slot).
     pub labels: Vec<String>,
@@ -92,7 +93,9 @@ pub struct DebugWatch {
     pub log: bool,
     /// Index of the element read from the job's bindings for thread `gid` (thread inspector). The
     /// default is the dispatch's linear index: `gid.x + gid.y * width + gid.z * width * height`,
-    /// with width/height = workgroups × `@workgroup_size`.
+    /// with width/height = workgroups × `@workgroup_size`. Not reflected (a function pointer): a
+    /// `DebugWatch` made from a schema reads the default index.
+    #[reflect(ignore)]
     pub index: Option<fn(UVec3) -> u64>,
 }
 

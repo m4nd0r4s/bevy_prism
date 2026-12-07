@@ -42,7 +42,8 @@ use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 ///     # let _ = Dispatch::workgroups(UVec3::new(8, 8, 1));
 /// }
 /// ```
-#[derive(Component, Clone, Debug, PartialEq)]
+#[derive(Component, Clone, Debug, PartialEq, Reflect)]
+#[reflect(Component)]
 pub enum Dispatch {
     /// Fixed number of threads per axis.
     Threads(UVec3),
@@ -198,7 +199,8 @@ pub fn workgroup_count(threads: UVec3, workgroup_size: [u32; 3]) -> UVec3 {
 /// `ping_pong`s between them). While the pipeline is still compiling, that frame's time-based
 /// runs (`Frame`/`FixedHz`/`Fixed`) are lost; the `RunOnChange`/`RunManual` ones wait for the
 /// pipeline.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default)]
 pub enum RunEvery {
     /// Every frame.
     #[default]
@@ -215,13 +217,15 @@ pub enum RunEvery {
 /// component (kernel, `ComputeJob` or `ComputeSequence`, via `Changed`) or a bound resource
 /// (`AssetEvent::Modified` of the `ShaderBuffer`/`Image`, e.g. `GpuAssets::write_range`). Writes
 /// made by the GPU itself do not count. Several changes before the job runs become one run.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct RunOnChange;
 
 /// Only runs when triggered with `GpuCommands::trigger(entity)`: each trigger is one run
 /// (several triggers in the same frame become back-to-back dispatches in the next frame). The
 /// pipeline is prepared before the first trigger; a trigger made while it compiles waits.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct RunManual;
 
 /// Runs the job **once**, as soon as the pipeline is ready and the resources exist.
@@ -230,17 +234,20 @@ pub struct RunManual;
 /// again: `commands.entity(e).remove::<Paused>().insert(RunOnce)`. Even with the pipelined
 /// rendering delay, the render world guarantees the job does not run twice. In a per-view stage,
 /// the single run runs in every camera of that frame.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct RunOnce;
 
 /// Marker: the job does not run while it is present.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct Paused;
 
 pub use prism_graph::GpuStage;
 
 /// What to do while the job's pipeline is still compiling.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub enum PipelinePolicy {
     /// Does not dispatch until the pipeline is ready (default; does not block the frame).
     #[default]
@@ -255,11 +262,13 @@ pub enum PipelinePolicy {
 /// direction of data dependencies between jobs that touch the same resource and breaks ties
 /// between independent jobs in the same stage. Ties (and jobs without `JobOrder`, which count as
 /// `0`) follow spawn order. For hard constraints, use [`GpuOrder`](prism_graph::GpuOrder).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Component, Default)]
 pub struct JobOrder(pub i32);
 
 /// Job state, synced from the render world to the main world.
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub enum JobStatus {
     /// Shader loading, pipeline compiling or resources not yet uploaded.
     #[default]
@@ -286,7 +295,8 @@ impl JobStatus {
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// The job's submission number (spawn order); a required component of kernels.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
+#[reflect(Component, Default)]
 pub struct JobSeq(pub u64);
 
 impl Default for JobSeq {

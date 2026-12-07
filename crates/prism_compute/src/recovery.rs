@@ -37,7 +37,8 @@ use crate::render::KernelPipelines;
 ///     commands.spawn((seed, Dispatch::threads(1024), RunOnce, RerunOnRecovery));
 /// }
 /// ```
-#[derive(Component, Clone, Copy, Debug, Default)]
+#[derive(Component, Clone, Copy, Debug, Default, Reflect)]
+#[reflect(Component, Default)]
 pub struct RerunOnRecovery;
 
 /// `RerunOnRecovery` jobs that have already run (`RunOnce` consumed → `Paused`).
@@ -95,7 +96,8 @@ fn apply_compute_disabled(
 /// `Paused` (the inspector does that on "Resume").
 ///
 /// [`GpuErrorQuarantine`]: prism_gpu::GpuErrorQuarantine
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, PartialEq, Eq, Reflect)]
+#[reflect(Component)]
 pub struct Quarantined(pub String);
 
 /// Quarantines the jobs of new [`GpuErrorLog`] errors marked as `quarantined`.

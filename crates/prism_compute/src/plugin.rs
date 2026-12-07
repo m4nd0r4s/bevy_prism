@@ -65,6 +65,25 @@ pub struct PrismComputePlugin;
 
 impl Plugin for PrismComputePlugin {
     fn build(&self, app: &mut App) {
+        // The components a scene or an editor holds (`registry.schema`, prism-az1.100).
+        app.register_type::<crate::Dispatch>()
+            .register_type::<crate::RunEvery>()
+            .register_type::<crate::RunOnChange>()
+            .register_type::<crate::RunManual>()
+            .register_type::<crate::RunOnce>()
+            .register_type::<crate::Paused>()
+            .register_type::<crate::PipelinePolicy>()
+            .register_type::<crate::JobOrder>()
+            .register_type::<crate::JobStatus>()
+            .register_type::<crate::JobSeq>()
+            .register_type::<crate::JobSchedule>()
+            .register_type::<crate::RerunOnRecovery>()
+            .register_type::<crate::Quarantined>()
+            .register_type::<crate::NoPrismViewJobs>()
+            .register_type::<crate::RunInShadowViews>()
+            .register_type::<prism_graph::GpuStage>()
+            .register_type::<prism_graph::GpuLabel>()
+            .register_type::<prism_graph::GpuOrder>();
         if !app.is_plugin_added::<PrismShaderPlugin>() {
             app.add_plugins(PrismShaderPlugin);
         }

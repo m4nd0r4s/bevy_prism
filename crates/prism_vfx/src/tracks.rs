@@ -699,7 +699,8 @@ pub struct VfxEvent {
 /// strongest active pulse)`, and the own `#[weight]` of an effect a pulse names (`effect:`) is
 /// `max(its rest, the strongest pulse of that effect)`. Add the post effects you want pulsed to the
 /// same camera (they should be quiet at weight 0).
-#[derive(Component, Clone, Debug, PartialEq, Default)]
+#[derive(Component, Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(Component, Default)]
 pub struct PostPulseTarget {
     /// The weight when no pulse is active.
     pub rest: f32,

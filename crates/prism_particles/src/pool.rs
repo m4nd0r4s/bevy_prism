@@ -827,7 +827,8 @@ fn mesh_bounding_radius(
 
 /// Marks the entity that draws a type's particles (the one the renderer's material is on), so
 /// tools can tell a particle draw from any other mesh (the inspector's "particles only" view).
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct ParticleDraw;
 
 /// Which events a sub-emitter child reacts to.

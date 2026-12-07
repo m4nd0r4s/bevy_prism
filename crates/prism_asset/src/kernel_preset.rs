@@ -344,7 +344,8 @@ impl AssetLoader for KernelPresetLoader {
 }
 
 /// Entity whose `ComputeJob` comes from a `.kernel.ron`.
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component)]
 pub struct KernelPresetJob(pub Handle<KernelPreset>);
 
 /// Presets plugin (`.kernel.ron`).
@@ -353,6 +354,7 @@ pub struct KernelPresetPlugin;
 impl Plugin for KernelPresetPlugin {
     fn build(&self, app: &mut App) {
         app.init_asset::<KernelPreset>()
+            .register_type::<KernelPresetJob>()
             .register_asset_loader(KernelPresetLoader)
             .init_resource::<GpuResourceNames>()
             .add_systems(Update, apply_kernel_presets);

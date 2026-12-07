@@ -27,7 +27,8 @@ use crate::quality::VfxQuality;
 /// shake.add_impulse(0.6, 0.4); // trauma 0.6, gone in 0.4 s
 /// assert!(shake.amount() > 0.3);
 /// ```
-#[derive(Component, Clone, Debug)]
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component, Default)]
 pub struct CameraShake {
     /// Current trauma in `[0, 1]`.
     pub trauma: f32,

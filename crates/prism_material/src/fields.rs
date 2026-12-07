@@ -85,7 +85,7 @@ impl MatType {
 }
 
 /// Value of a field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Reflect)]
 pub enum MatValue {
     /// `f32`.
     F32(f32),

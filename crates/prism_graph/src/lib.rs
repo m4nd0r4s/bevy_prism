@@ -38,7 +38,9 @@ use std::borrow::Cow;
 
 use bevy::asset::{AssetId, Handle};
 use bevy::ecs::component::Component;
+use bevy::ecs::reflect::ReflectComponent;
 use bevy::image::Image;
+use bevy::reflect::prelude::{Reflect, ReflectDefault};
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_gpu::{GpuBuffer, GpuTexture, GpuType};
 
@@ -69,7 +71,8 @@ pub const GPU_STAGE: &str = "prism::gpu_stage";
 ///
 /// Without the component, the stage is **inferred** by the graph: as late as possible before the
 /// first consumer (see [`PrismGraph::build`]); with no consumer, `FrameStart`.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Reflect)]
+#[reflect(Component, Default)]
 pub enum GpuStage {
     /// Before all cameras.
     #[default]
@@ -251,7 +254,8 @@ impl From<AssetId<Image>> for GpuResource {
 /// timings. Several nodes may share the same label (the constraint applies to all of them).
 ///
 /// Without `GpuLabel`, a kernel job also matches by the kernel name (`Kernel::NAME`).
-#[derive(Component, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Component, Clone, Debug, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Component)]
 pub struct GpuLabel(pub Cow<'static, str>);
 
 impl GpuLabel {
@@ -271,7 +275,8 @@ impl GpuLabel {
 /// assert_eq!(o.after, ["reset"]);
 /// assert_eq!(o.before, ["present"]);
 /// ```
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 pub struct GpuOrder {
     /// Labels that run before this node.
     pub after: Vec<String>,

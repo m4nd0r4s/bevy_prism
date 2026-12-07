@@ -38,7 +38,8 @@ use crate::value::MatValue;
 /// The values of an entity for its dynamic material's `#[instance]` fields, by name. The fields it
 /// does not list read the material's default. `DynamicMaterial3d` requires it, so every entity of
 /// a material with instance values has one (empty = all defaults).
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default)]
 pub struct DynamicInstance(pub Vec<(String, MatValue)>);
 
 impl DynamicInstance {

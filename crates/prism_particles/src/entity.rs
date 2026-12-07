@@ -39,12 +39,16 @@ use crate::emitter::{Emitter, EmitterType};
 use crate::pool::ParticleSystems;
 
 /// Where a [`ParticleEmitter`] gets its type.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 enum Source {
     /// A private type for this entity, defined from the emitter when it starts.
     Private(Box<Emitter>),
     /// A type defined elsewhere (`ParticleTypes::define`): the entity runs an instance of it.
     Shared(EmitterType),
+    /// Nothing: an emitter made from a schema (the source is not reflected). It reports an error
+    /// when it starts and does nothing.
+    #[default]
+    None,
 }
 
 /// An emitter on an entity: simulates and draws particles with no `Vfx` and no `VfxPlayer`. See
@@ -54,9 +58,21 @@ enum Source {
 /// keep simulating and are not drawn), the global [`ParticleEmitterQuality`] (a spawn multiplier a
 /// settings menu moves; `prism_vfx` ties it to `VfxQuality`) and, if it has one, a distance
 /// [`Lod`] ([`with_lod`](Self::with_lod)).
-#[derive(Component, Clone, Debug)]
+///
+/// # Reflection
+///
+/// `ParticleEmitter` is `Reflect` and registered (`ReflectComponent`), so BRP and an editor can read
+/// and edit the settings of a live one: `params`, `user`, `seed`, `paused`, `time_scale`,
+/// `spawn_scale` and the `lod`. Its **source** (an `Emitter`, a builder with module handles and
+/// closures, or a shared `EmitterType`, whose name is a `&'static str`) is not reflectable and is
+/// not in the schema: an emitter made from a schema has no source and reports
+/// "`ParticleEmitter` has no emitter" once, so use `ParticleEmitter::of` / `new` in code, or a
+/// `VfxPlayer`, which a schema can fully describe.
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component)]
 #[require(Transform, Visibility)]
 pub struct ParticleEmitter {
+    #[reflect(ignore)]
     source: Source,
     params: [Vec4; 4],
     user: u32,
@@ -95,7 +111,8 @@ impl Default for ParticleEmitterQuality {
 /// falls linearly to `min_spawn_scale` at `cull_below`, and below `cull_below` the effect is off. It
 /// follows the field of view, so zooming in brings a far effect back, which a distance does not.
 /// Both rules can be set; the smaller scale wins and either can cull.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default)]
 pub struct Lod {
     /// Beyond this distance (m) the effect is off.
     pub cull_distance: Option<f32>,
@@ -483,6 +500,14 @@ fn drive(
                             continue;
                         }
                         (*ty, false)
+                    }
+                    Source::None => {
+                        error!(
+                            "ParticleEmitter on {entity:?} has no emitter (one made from a schema \
+                             has none): make it with `ParticleEmitter::new` or `::of`"
+                        );
+                        failed.0.insert(entity, ());
+                        continue;
                     }
                 };
                 match types.start(&ty, input(0.0)) {

@@ -31,7 +31,7 @@ use crate::vfx::Vfx;
 const FAST_FORWARD_STEP: f32 = 0.1;
 
 /// What a [`VfxPlayer`] plays.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Reflect)]
 #[non_exhaustive]
 pub enum VfxSource {
     /// A set of emitters built in code.
@@ -170,7 +170,7 @@ impl EmitterSet {
 }
 
 /// How [`VfxPlayer::stop`] stops an effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
 pub enum StopMode {
     /// No new spawns; the particles alive finish their lives (`Stopping`, then `Finished`).
     Graceful,
@@ -179,7 +179,8 @@ pub enum StopMode {
 }
 
 /// Where a [`VfxPlayer`] is in its life.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Default)]
 pub enum VfxState {
     /// Simulating hidden steps to start already "warmed up" (prewarm), or fast-forwarding to a
     /// `seek`.
@@ -197,7 +198,7 @@ pub enum VfxState {
 
 /// A part of an effect that can be muted or soloed on one player: an emitter or a track, by name.
 /// A track written without a name in a `.vfx.ron` list is `#<index>` (`#0`, `#1`, ..).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Reflect)]
 pub enum VfxPart {
     /// An emitter (the name it has in the set or the `Vfx`).
     Emitter(String),
@@ -247,7 +248,18 @@ impl VfxPart {
 /// }
 /// #[derive(Resource)] struct Trail(Handle<EmitterSet>);
 /// ```
-#[derive(Component, Clone, Debug)]
+///
+/// # Reflection
+///
+/// `VfxPlayer` is `Reflect` and registered (`ReflectComponent`), so it is in BRP's
+/// `registry.schema` and a scene or an editor can add and edit it: its source (a `Handle<Vfx>` or
+/// a `Handle<EmitterSet>`), `looping`, `time_scale`, `paused`, `prewarm`, `params`, `named`,
+/// `user`, `seed`, `state`, `clock` and the muted and soloed parts. What is not reflected is
+/// runtime plumbing that a new player starts without: the typed parameter struct
+/// ([`VfxParams`], a trait object), the pending stop, restart and seek requests, and the LOD and
+/// "skipped" flags. A player made from a schema plays as a freshly made one does.
+#[derive(Component, Clone, Debug, Reflect)]
+#[reflect(Component)]
 #[require(Transform)]
 pub struct VfxPlayer {
     source: VfxSource,
@@ -259,15 +271,23 @@ pub struct VfxPlayer {
     params: [Vec4; 4],
     named: Vec<(String, ParamValue)>,
     /// A typed parameter struct ([`VfxParams`]); its values are the named ones' last word.
+    /// Not reflected: a trait object.
+    #[reflect(ignore)]
     typed: Option<Box<dyn ErasedParams>>,
     user: u32,
     seed: Option<u32>,
     state: VfxState,
     clock: f32,
+    // The requests and flags below are runtime plumbing: a new player starts without them.
+    #[reflect(ignore)]
     lod_culled: bool,
+    #[reflect(ignore)]
     skipped: bool,
+    #[reflect(ignore)]
     stop_req: Option<StopMode>,
+    #[reflect(ignore)]
     restart_req: bool,
+    #[reflect(ignore)]
     seek_req: Option<f32>,
     duration: Option<f32>,
     muted: Vec<VfxPart>,

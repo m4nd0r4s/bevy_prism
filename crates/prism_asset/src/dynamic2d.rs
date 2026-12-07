@@ -90,7 +90,8 @@ impl DynamicSurfaceMaterial2d {
 }
 
 /// Entity drawn with a [`DynamicSurfaceMaterial2d`] (together with `Mesh2d`).
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 #[require(Transform, Visibility)]
 pub struct DynamicMaterial2d(pub Handle<DynamicSurfaceMaterial2d>);
 
@@ -264,6 +265,7 @@ pub struct DynamicSurfaceMaterial2dPlugin;
 
 impl Plugin for DynamicSurfaceMaterial2dPlugin {
     fn build(&self, app: &mut App) {
+        app.register_type::<DynamicMaterial2d>();
         if !app.is_plugin_added::<prism_material::PrismMaterialPlugin>() {
             app.add_plugins(prism_material::PrismMaterialPlugin);
         }

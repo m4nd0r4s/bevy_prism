@@ -17,7 +17,8 @@ use crate::render_system::RenderSystemRegistry;
 /// A job's plan in the frame graph (stage, global position, batch) and its display name (the same
 /// as in [`PrismTimings`](crate::PrismTimings) and the `prism_kernel_*` label). Read-only:
 /// `prism_compute` rewrites it every frame (the inspector reads from here).
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default)]
 pub struct JobSchedule {
     /// Stage (explicit or inferred).
     pub stage: GpuStage,

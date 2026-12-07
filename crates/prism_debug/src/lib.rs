@@ -455,7 +455,8 @@ pub fn install(app: &mut App) {
     if app.world().contains_resource::<DebugTouch>() {
         return;
     }
-    app.init_resource::<DebugTouch>()
+    app.register_type::<watch::DebugWatch>()
+        .init_resource::<DebugTouch>()
         .init_resource::<DebugMaterialNames>()
         .init_resource::<DebugSelection>()
         .init_resource::<DebugThreadScope>()

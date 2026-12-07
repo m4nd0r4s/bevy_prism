@@ -212,7 +212,8 @@ impl ShadingModel {
 }
 
 /// Blending (`#[material(blend = ..)]` or a `#[blend]` field).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+#[reflect(Default)]
 pub enum Blend {
     /// Opaque.
     #[default]

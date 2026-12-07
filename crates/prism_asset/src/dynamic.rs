@@ -1375,7 +1375,8 @@ impl DynamicAsset for DynamicSurfaceMaterial {
 }
 
 /// Entity drawn with a [`DynamicSurfaceMaterial`] (together with `Mesh3d`).
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Reflect)]
+#[reflect(Component, Default)]
 #[require(Transform, Visibility, crate::dyn_instance::DynamicInstance)]
 pub struct DynamicMaterial3d(pub Handle<DynamicSurfaceMaterial>);
 
@@ -1614,6 +1615,9 @@ pub struct DynamicSurfaceMaterialPlugin;
 
 impl Plugin for DynamicSurfaceMaterialPlugin {
     fn build(&self, app: &mut App) {
+        // The typed material wrapper and its instance values (`registry.schema`, prism-az1.100).
+        app.register_type::<DynamicMaterial3d>()
+            .register_type::<crate::dyn_instance::DynamicInstance>();
         if !app.is_plugin_added::<prism_material::PrismMaterialPlugin>() {
             app.add_plugins(prism_material::PrismMaterialPlugin);
         }

@@ -366,7 +366,8 @@ impl GpuInstances {
 }
 
 /// Lighting of the built-in material.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Default)]
 pub enum InstanceLighting {
     /// The instance color, unlit (useful for checking pixels).
     Unlit,
@@ -394,7 +395,8 @@ impl Default for InstanceLighting {
 /// **not** write it, and instances are drawn in buffer order (instance 0 first). For correct
 /// transparency, sort the buffer back to front (e.g. with `prism_std`'s `RadixSort` on view
 /// depth, as in the `particles` example).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
+#[reflect(Default)]
 pub enum InstanceBlend {
     /// Opaque (default): no blending, writes depth; the color's alpha is ignored.
     #[default]
@@ -406,7 +408,8 @@ pub enum InstanceBlend {
 }
 
 /// Built-in material of the instanced draw (Phase 2). Optional: without it, the default.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Reflect)]
+#[reflect(Component, Default)]
 pub struct GpuInstanceMaterial {
     /// Lighting.
     pub lighting: InstanceLighting,
@@ -448,6 +451,10 @@ pub struct PrismInstancesPlugin;
 
 impl Plugin for PrismInstancesPlugin {
     fn build(&self, app: &mut App) {
+        // What a scene or an editor holds (`registry.schema`, prism-az1.100).
+        app.register_type::<GpuInstanceMaterial>()
+            .register_type::<InstanceLighting>()
+            .register_type::<InstanceBlend>();
         if app.world().contains_resource::<Assets<Shader>>() {
             use prism_gpu::GpuTypeAppExt;
             app.register_gpu_type::<InstanceTransform>();

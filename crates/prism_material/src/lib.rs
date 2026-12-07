@@ -85,6 +85,10 @@ pub struct PrismMaterialPlugin;
 
 impl Plugin for PrismMaterialPlugin {
     fn build(&self, app: &mut App) {
+        // The types a scene or an editor holds (`registry.schema`, prism-az1.100).
+        app.register_type::<prism_bevy_compat::post::PostWeight>()
+            .register_type::<fields::MatValue>()
+            .register_type::<Blend>();
         contract::register_surface_contract(app);
         // Phase 5 §5.6: material quarantine (the error material and "Restore").
         error_material::build(app);

@@ -199,6 +199,16 @@ impl Plugin for PrismVfxPlugin {
         if !app.is_plugin_added::<PrismParticlesPlugin>() {
             app.add_plugins(PrismParticlesPlugin);
         }
+        // The components a scene or an editor holds (`registry.schema`, prism-az1.100).
+        app.register_type::<VfxPlayer>()
+            .register_type::<VfxSource>()
+            .register_type::<VfxState>()
+            .register_type::<StopMode>()
+            .register_type::<VfxPart>()
+            .register_type::<ParamValue>()
+            .register_type::<CameraShake>()
+            .register_type::<PostPulseTarget>()
+            .register_type::<ParticleEffectStats>();
         player::build(app);
         effect::build(app);
         tracks::build(app);

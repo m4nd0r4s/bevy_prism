@@ -247,7 +247,8 @@ pub trait PostEffect: Component + Clone {
 
 /// Weight of all Prism effects on a camera (default 1; multiplies each one's
 /// [`PostEffect::weight`]). 0 = no Prism effect draws.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(Component)]
 pub struct PostWeight(pub f32);
 
 impl Default for PostWeight {

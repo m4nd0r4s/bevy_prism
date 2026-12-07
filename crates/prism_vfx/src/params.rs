@@ -17,6 +17,7 @@ use std::fmt;
 use bevy::color::LinearRgba;
 use bevy::math::{Vec2, Vec3, Vec4};
 use bevy::prelude::Color;
+use bevy::prelude::Reflect;
 use prism_material::fields::{MatType, MatValue};
 use prism_particles::fields::FieldValue;
 
@@ -144,7 +145,7 @@ impl ParamType {
 }
 
 /// The value of a parameter.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub enum ParamValue {
     /// `f32`.
     Float(f32),
