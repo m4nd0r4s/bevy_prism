@@ -473,3 +473,73 @@ fn thumbnail_choices_are_saved_in_the_file_and_never_reach_the_compiler() {
         "{e}"
     );
 }
+
+/// U7 (M5 of the proposal): the main preview's state is in the file: the mesh, the light preset,
+/// the background and the pinned node round-trip in canonical form next to the thumbnail choices
+/// (the golden holds all of `look` and `preview`), never reach the compiler, a file without them
+/// loads as before and a typo says what the choices are.
+#[test]
+fn the_main_previews_state_round_trips_in_the_golden_and_old_files_still_load() {
+    let golden = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/golden/u7/preview_state.pgraph"),
+    )
+    .unwrap();
+    let g = prism_nodes::parse(&golden).expect("reads");
+    assert_eq!(prism_nodes::write(&g), golden, "canonical form round-trips");
+    let p = g.preview.clone().unwrap();
+    assert_eq!(p.light, Some((30.0, 45.0)));
+    assert_eq!(p.size.as_deref(), Some("Large"));
+    assert_eq!(
+        (
+            p.mesh.as_deref(),
+            p.lighting.as_deref(),
+            p.background.as_deref(),
+            p.pin.as_deref()
+        ),
+        (Some("Torus"), Some("Rim"), Some("Checker"), Some("b"))
+    );
+    let b = g.node("b").unwrap().look.clone().unwrap();
+    assert_eq!(
+        (b.eye, b.size.as_deref(), b.shape.as_deref()),
+        (Some(true), Some("Large"), Some("Sphere"))
+    );
+    // Not one byte of it reaches the compiler.
+    let stripped = golden
+        .replace(", look: (eye: false)", "")
+        .replace(", look: (eye: true, size: Large, shape: Sphere)", "")
+        .replace(
+            "    preview: (light: (30.0, 45.0), size: Large, mesh: Torus, lighting: Rim, background: Checker, pin: \"b\"),\n",
+            "",
+        );
+    let g2 = prism_nodes::parse(&stripped).unwrap();
+    assert!(g2.preview.is_none() && g2.nodes.iter().all(|n| n.look.is_none()));
+    let c = |g: &prism_nodes::Graph| {
+        prism_nodes::compile(g, &prism_nodes::NodeLibrary::empty(), &Default::default())
+    };
+    let (c1, c2) = (c(&g), c(&g2));
+    assert!(c1.ok() && c2.ok());
+    assert_eq!((c1.key, &c1.wesl), (c2.key, &c2.wesl));
+    // An old file (only the light and the size, as the first version of `preview` had) loads, and
+    // writes back as it was.
+    let old = golden.replace(
+        ", mesh: Torus, lighting: Rim, background: Checker, pin: \"b\"",
+        "",
+    );
+    let g3 = prism_nodes::parse(&old).unwrap();
+    let p3 = g3.preview.clone().unwrap();
+    assert!(
+        p3.mesh.is_none() && p3.lighting.is_none() && p3.background.is_none() && p3.pin.is_none()
+    );
+    assert_eq!(prism_nodes::write(&g3), old);
+    // A typo is an error with the line and a suggestion, for each of the new fields.
+    for (bad, hint) in [
+        ("mesh: Torus", "mesh: Tours"),
+        ("lighting: Rim", "lighting: Rimm"),
+        ("background: Checker", "background: Checkr"),
+    ] {
+        let text = golden.replace(bad, hint);
+        let e = prism_nodes::parse(&text).unwrap_err().to_string();
+        assert!(e.contains("did you mean"), "{hint}: {e}");
+    }
+}

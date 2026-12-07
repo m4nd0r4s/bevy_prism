@@ -1359,13 +1359,37 @@ pub const THUMB_SIZES: [&str; 2] = ["Small", "Large"];
 /// The shapes the format accepts.
 pub const THUMB_SHAPES: [&str; 2] = ["Quad", "Sphere"];
 
+/// The meshes the main preview can draw the material on (prism-az1.9, M5 of the proposal).
+pub const PREVIEW_MESHES: [&str; 4] = ["Sphere", "Cube", "Plane", "Torus"];
+/// The light presets of the main preview.
+pub const PREVIEW_LIGHTS: [&str; 4] = ["Studio", "Sun", "Rim", "Flat"];
+/// The backgrounds of the main preview.
+pub const PREVIEW_BACKGROUNDS: [&str; 4] = ["Dark", "Light", "Checker", "Gradient"];
+
 /// What the editor remembers about a graph's previews: the light the light nodes' thumbnails and the
-/// material sphere are lit by (azimuth and elevation, degrees) and the size a thumbnail has unless
-/// its node chose its own. Editor state: it never reaches the compiler.
+/// material sphere are lit by (azimuth and elevation, degrees), the size a thumbnail has unless
+/// its node chose its own, and the state of the **main preview** of the graph workspace (U7, M5): the
+/// mesh, the light preset, the background and the node pinned on it. Editor state: it never
+/// reaches the compiler, and a file without any of it loads as before.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreviewPrefs {
     /// Azimuth and elevation of the light, in degrees.
     pub light: Option<(f32, f32)>,
     /// `Small` or `Large`.
     pub size: Option<String>,
+    /// The mesh of the main preview (one of [`PREVIEW_MESHES`]).
+    pub mesh: Option<String>,
+    /// The light preset of the main preview (one of [`PREVIEW_LIGHTS`]).
+    pub lighting: Option<String>,
+    /// The background of the main preview (one of [`PREVIEW_BACKGROUNDS`]).
+    pub background: Option<String>,
+    /// The node whose value the main preview shows ("Pin preview"); `None` shows the material.
+    pub pin: Option<String>,
+}
+
+impl PreviewPrefs {
+    /// Nothing is set (the field is not written).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }

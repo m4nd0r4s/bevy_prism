@@ -375,6 +375,18 @@ pub fn write(g: &Graph) -> String {
         if let Some(x) = &p.size {
             parts.push(format!("size: {x}"));
         }
+        if let Some(x) = &p.mesh {
+            parts.push(format!("mesh: {x}"));
+        }
+        if let Some(x) = &p.lighting {
+            parts.push(format!("lighting: {x}"));
+        }
+        if let Some(x) = &p.background {
+            parts.push(format!("background: {x}"));
+        }
+        if let Some(x) = &p.pin {
+            parts.push(format!("pin: {}", quote(x)));
+        }
         if !parts.is_empty() {
             line(format!("    preview: ({}),", parts.join(", ")));
         }

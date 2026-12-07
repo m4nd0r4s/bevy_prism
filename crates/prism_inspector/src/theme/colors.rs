@@ -147,6 +147,19 @@ colors! {
     KBD_BG = "kbd.bg", "#232730";
     /// An overlay panel's border (the nodes overlay, the palette).
     OVERLAY_BORDER = "overlay.border", "#343a46";
+    // ---- the previews (prism-az1.31): what the preview scenes are drawn on ------------------------
+    /// The dark background of the material preview, the main preview and the thumbnails' atlas.
+    PREVIEW_BG = "preview.bg", "#1a1a1f";
+    /// The main preview's light background.
+    PREVIEW_BG_LIGHT = "preview.bg.light", "#b8bcc6";
+    /// A square of the main preview's checkerboard.
+    PREVIEW_CHECKER_A = "preview.checker.a", "#282b32";
+    /// The other square.
+    PREVIEW_CHECKER_B = "preview.checker.b", "#343840";
+    /// The top of the main preview's gradient.
+    PREVIEW_GRADIENT_TOP = "preview.gradient.top", "#3a404e";
+    /// The bottom of the main preview's gradient.
+    PREVIEW_GRADIENT_BOTTOM = "preview.gradient.bottom", "#14161c";
     // ---- components: the node canvas --------------------------------------------------------------
     /// A node's body.
     NODE_BODY = "node.body", "#1c1f26";

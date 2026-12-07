@@ -1306,14 +1306,28 @@ impl<'a> Dec<'a> {
         }
         let preview = match get(f, "preview").and_then(|p| self.option(p)) {
             Some(p) => {
-                let pf = self.fields(p, "the preview", &["light", "size"])?;
+                let pf = self.fields(
+                    p,
+                    "the preview",
+                    &["light", "size", "mesh", "lighting", "background", "pin"],
+                )?;
+                let choice = |key: &str, choices: &[&str]| -> R<Option<String>> {
+                    match get(pf, key) {
+                        Some(x) => Ok(Some(self.choice(x, key, choices)?)),
+                        None => Ok(None),
+                    }
+                };
                 Some(PreviewPrefs {
                     light: match get(pf, "light") {
                         Some(l) => Some(self.pair(l, "light")?),
                         None => None,
                     },
-                    size: match get(pf, "size") {
-                        Some(x) => Some(self.choice(x, "size", &THUMB_SIZES)?),
+                    size: choice("size", &THUMB_SIZES)?,
+                    mesh: choice("mesh", &PREVIEW_MESHES)?,
+                    lighting: choice("lighting", &PREVIEW_LIGHTS)?,
+                    background: choice("background", &PREVIEW_BACKGROUNDS)?,
+                    pin: match get(pf, "pin").and_then(|x| self.option(x)) {
+                        Some(x) => Some(self.string(x, "pin")?),
                         None => None,
                     },
                 })

@@ -94,6 +94,11 @@ pub enum InspectorCommand {
         /// Above (positive) or below the mesh.
         pitch: f32,
     },
+    /// Another background behind the preview's mesh (the main preview of the graph workspace).
+    PreviewBackground(crate::PreviewBackground),
+    /// Puts the preview camera at a distance from the mesh (the wheel over the main preview;
+    /// clamped to [`DISTANCE_RANGE`](crate::DISTANCE_RANGE)).
+    PreviewDolly(f32),
     /// Pauses a job (`Paused`).
     PauseJob(Entity),
     /// Unpauses a job (also lifts the quarantine).
@@ -872,6 +877,8 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
         InspectorCommand::PreviewOrbit { yaw, pitch } => {
             crate::preview::set_orbit(world, yaw, pitch);
         }
+        InspectorCommand::PreviewBackground(b) => crate::preview::set_background(world, b),
+        InspectorCommand::PreviewDolly(d) => crate::preview::set_dolly(world, d),
         InspectorCommand::PauseJob(e) => {
             if let Ok(mut ent) = world.get_entity_mut(e) {
                 ent.insert((Paused, InspectorPaused));

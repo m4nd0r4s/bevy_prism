@@ -12,10 +12,12 @@
 //! hides the preview). The scene is only built on the first request, and the camera is inactive
 //! while nothing is previewed, so it costs nothing until the Materials panel is open.
 
-use bevy::asset::UntypedAssetId;
+use bevy::asset::{RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget};
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension};
 use bevy::render::view::{DebandDither, Msaa};
 use prism_gpu::TextureFormat;
 
@@ -53,6 +55,11 @@ impl PreviewScene {
         }
     }
 
+    /// The scene a name in a `.pgraph` (`preview: (mesh: Cube)`) stands for.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.label() == name)
+    }
+
     fn mesh(self) -> Mesh {
         let mut m = match self {
             Self::Sphere => Sphere::new(0.72).mesh().uv(64, 32),
@@ -80,11 +87,13 @@ pub enum PreviewLight {
     Sun,
     /// A light from behind the object: the silhouette and the grazing response.
     Rim,
+    /// Only a strong ambient light: no shading to read the surface by, the colors as they are.
+    Flat,
 }
 
 impl PreviewLight {
     /// Every preset, in the order of the picker.
-    pub const ALL: [PreviewLight; 3] = [Self::Studio, Self::Sun, Self::Rim];
+    pub const ALL: [PreviewLight; 4] = [Self::Studio, Self::Sun, Self::Rim, Self::Flat];
 
     /// The name in the picker.
     pub fn label(self) -> &'static str {
@@ -92,7 +101,13 @@ impl PreviewLight {
             Self::Studio => "Studio",
             Self::Sun => "Sun",
             Self::Rim => "Rim",
+            Self::Flat => "Flat",
         }
+    }
+
+    /// The preset a name in a `.pgraph` (`preview: (lighting: Rim)`) stands for.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.label() == name)
     }
 
     /// `(position, illuminance, color, ambient)`.
@@ -106,6 +121,69 @@ impl PreviewLight {
                 60.0,
             ),
             Self::Rim => (Vec3::new(-2.5, 2.0, -3.5), 14_000.0, Color::WHITE, 140.0),
+            Self::Flat => (Vec3::new(2.0, 3.0, 4.0), 0.0, Color::WHITE, 2_600.0),
+        }
+    }
+}
+
+/// What is behind the mesh in the main preview of the graph workspace (§4.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PreviewBackground {
+    /// The editor's dark surface (the clear color comes from [`PreviewStyle`]).
+    #[default]
+    Dark,
+    /// A light gray.
+    Light,
+    /// A checkerboard: to see through an alpha.
+    Checker,
+    /// A vertical gradient.
+    Gradient,
+}
+
+impl PreviewBackground {
+    /// Every background, in the order of the picker.
+    pub const ALL: [PreviewBackground; 4] =
+        [Self::Dark, Self::Light, Self::Checker, Self::Gradient];
+
+    /// The name in the picker and in the file.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::Checker => "Checker",
+            Self::Gradient => "Gradient",
+        }
+    }
+
+    /// The background a name in a `.pgraph` (`preview: (background: Checker)`) stands for.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.label() == name)
+    }
+}
+
+/// The colors the preview scenes are drawn on, set by the inspector from its theme (this crate
+/// has no UI and no theme, prism-az1.31): the clear color of the material preview, of the main
+/// preview's dark background and of the thumbnails' atlas. The defaults are for an app that has
+/// no inspector UI.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct PreviewStyle {
+    /// The dark background.
+    pub clear: Color,
+    /// The light background.
+    pub light: Color,
+    /// The two squares of the checkerboard (sRGB bytes).
+    pub checker: [[u8; 3]; 2],
+    /// The top and the bottom of the gradient (sRGB bytes).
+    pub gradient: [[u8; 3]; 2],
+}
+
+impl Default for PreviewStyle {
+    fn default() -> Self {
+        Self {
+            clear: Color::linear_rgb(0.0100, 0.0100, 0.0127),
+            light: Color::linear_rgb(0.70, 0.71, 0.74),
+            checker: [[40, 43, 50], [52, 56, 64]],
+            gradient: [[58, 64, 78], [20, 22, 28]],
         }
     }
 }
@@ -116,16 +194,27 @@ pub const PREVIEW_DISTANCE: f32 = 2.3;
 /// The largest pitch of the orbit (radians): the camera never goes over the pole.
 pub const MAX_PITCH: f32 = 1.4;
 
+/// How close and how far the wheel brings the preview camera.
+pub const DISTANCE_RANGE: (f32, f32) = (1.3, 5.0);
+
 /// The preview camera's transform for an orbit of `yaw` and `pitch` radians around the mesh.
 pub fn orbit_transform(yaw: f32, pitch: f32) -> Transform {
+    orbit_transform_at(yaw, pitch, PREVIEW_DISTANCE)
+}
+
+/// [`orbit_transform`] at a given distance.
+pub fn orbit_transform_at(yaw: f32, pitch: f32, distance: f32) -> Transform {
     let pitch = pitch.clamp(-MAX_PITCH, MAX_PITCH);
     let p = Vec3::new(
         pitch.cos() * yaw.sin(),
         pitch.sin(),
         pitch.cos() * yaw.cos(),
-    ) * PREVIEW_DISTANCE;
+    ) * distance;
     Transform::from_translation(p).looking_at(Vec3::ZERO, Vec3::Y)
 }
+
+/// Frames the camera stays on after a change, in a preview that renders on demand (§7.1).
+pub const AWAKE_FRAMES: u32 = 24;
 
 /// State of the preview.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -140,7 +229,7 @@ pub enum PreviewStatus {
 }
 
 /// The preview scene and what it shows (see the [module](self)).
-#[derive(Resource, Default, Debug)]
+#[derive(Resource, Debug)]
 pub struct MaterialPreview {
     /// The material being previewed.
     pub material: Option<UntypedAssetId>,
@@ -150,9 +239,34 @@ pub struct MaterialPreview {
     pub light: PreviewLight,
     /// The orbit of the camera around the mesh: `(yaw, pitch)` in radians, `(0, 0)` in front.
     pub orbit: Vec2,
+    /// What is behind the mesh.
+    pub background: PreviewBackground,
+    /// The camera's distance from the mesh (the wheel).
+    pub distance: f32,
     /// State.
     pub status: PreviewStatus,
+    /// Render on demand (§7.1): the camera is on for [`AWAKE_FRAMES`] after a change or while the
+    /// preview is orbited, and off otherwise. The graph workspace's main preview sets it.
+    pub on_demand: bool,
+    awake: u32,
     parts: Option<Parts>,
+}
+
+impl Default for MaterialPreview {
+    fn default() -> Self {
+        Self {
+            material: None,
+            scene: PreviewScene::default(),
+            light: PreviewLight::default(),
+            orbit: Vec2::ZERO,
+            background: PreviewBackground::default(),
+            distance: PREVIEW_DISTANCE,
+            status: PreviewStatus::default(),
+            on_demand: false,
+            awake: 0,
+            parts: None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -160,10 +274,27 @@ struct Parts {
     camera: Entity,
     mesh: Entity,
     light: Entity,
+    backdrop: Entity,
     target: Handle<Image>,
 }
 
 impl MaterialPreview {
+    /// Something the preview shows changed: an on-demand preview draws for [`AWAKE_FRAMES`].
+    pub fn wake(&mut self) {
+        self.awake = AWAKE_FRAMES;
+    }
+
+    /// Frames left before an on-demand preview goes off.
+    pub fn awake_frames(&self) -> u32 {
+        self.awake
+    }
+
+    /// The preview's backdrop entity (a quad behind the mesh, shown for the checker and the
+    /// gradient).
+    pub fn backdrop(&self) -> Option<Entity> {
+        self.parts.as_ref().map(|p| p.backdrop)
+    }
+
     /// The preview camera (after the first request).
     pub fn camera(&self) -> Option<Entity> {
         self.parts.as_ref().map(|p| p.camera)
@@ -184,7 +315,103 @@ impl MaterialPreview {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct PreviewEntity;
 
-fn spawn_scene(world: &mut World, scene: PreviewScene, light: PreviewLight, orbit: Vec2) -> Parts {
+/// A tiny image for the backdrop: repeated and unfiltered for the checkerboard, stretched and
+/// smooth for the gradient.
+fn backdrop_image(bg: PreviewBackground, style: &PreviewStyle) -> Image {
+    let (w, h, data, sampler): (u32, u32, Vec<u8>, ImageSampler) = match bg {
+        PreviewBackground::Checker => {
+            let [a, b] = style.checker;
+            (
+                2,
+                2,
+                vec![
+                    a[0], a[1], a[2], 255, b[0], b[1], b[2], 255, b[0], b[1], b[2], 255, a[0],
+                    a[1], a[2], 255,
+                ],
+                ImageSampler::Descriptor(ImageSamplerDescriptor {
+                    address_mode_u: ImageAddressMode::Repeat,
+                    address_mode_v: ImageAddressMode::Repeat,
+                    ..ImageSamplerDescriptor::nearest()
+                }),
+            )
+        }
+        _ => {
+            let [top, bottom] = style.gradient;
+            let n = 64u32;
+            let mut data = Vec::with_capacity(n as usize * 4);
+            for y in 0..n {
+                let t = y as f32 / (n - 1) as f32;
+                for c in 0..3 {
+                    let v = top[c] as f32 * (1.0 - t) + bottom[c] as f32 * t;
+                    data.push(v.round() as u8);
+                }
+                data.push(255);
+            }
+            (
+                1,
+                n,
+                data,
+                ImageSampler::Descriptor(ImageSamplerDescriptor::linear()),
+            )
+        }
+    };
+    let mut image = Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    image.sampler = sampler;
+    image
+}
+
+/// The clear color and the backdrop a background is drawn with.
+fn background_parts(
+    world: &mut World,
+    bg: PreviewBackground,
+) -> (Color, Option<Handle<StandardMaterial>>) {
+    let style = world
+        .get_resource::<PreviewStyle>()
+        .copied()
+        .unwrap_or_default();
+    match bg {
+        PreviewBackground::Dark => (style.clear, None),
+        PreviewBackground::Light => (style.light, None),
+        PreviewBackground::Checker | PreviewBackground::Gradient => {
+            let image = world
+                .resource_mut::<Assets<Image>>()
+                .add(backdrop_image(bg, &style));
+            let uv = if bg == PreviewBackground::Checker {
+                Vec2::splat(10.0)
+            } else {
+                Vec2::ONE
+            };
+            let m = world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    base_color_texture: Some(image),
+                    unlit: true,
+                    uv_transform: bevy::math::Affine2::from_scale(uv),
+                    ..default()
+                });
+            (style.clear, Some(m))
+        }
+    }
+}
+
+fn spawn_scene(
+    world: &mut World,
+    scene: PreviewScene,
+    light: PreviewLight,
+    orbit: Vec2,
+    distance: f32,
+    background: PreviewBackground,
+) -> Parts {
     let (light_pos, illuminance, light_color, ambient) = light.setup();
     let layers = RenderLayers::layer(PREVIEW_LAYER);
     let target = world
@@ -196,13 +423,14 @@ fn spawn_scene(world: &mut World, scene: PreviewScene, light: PreviewLight, orbi
             None,
         ));
     let mesh = world.resource_mut::<Assets<Mesh>>().add(scene.mesh());
+    let (clear, backdrop_material) = background_parts(world, background);
     let camera = world
         .spawn((
             Camera3d::default(),
             Camera {
                 // Before the cameras of the game and of the UI.
                 order: -100,
-                clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.1, 0.12)),
+                clear_color: ClearColorConfig::Custom(clear),
                 is_active: false,
                 ..default()
             },
@@ -220,11 +448,34 @@ fn spawn_scene(world: &mut World, scene: PreviewScene, light: PreviewLight, orbi
             // The preview does not repeat the game's per-view compute (`#[view]` culling).
             prism_compute::NoPrismViewJobs,
             layers.clone(),
-            orbit_transform(orbit.x, orbit.y),
+            orbit_transform_at(orbit.x, orbit.y, distance),
             PreviewEntity,
             Name::new("prism_inspector: preview camera"),
         ))
         .id();
+    // The backdrop is a big quad facing the camera, a child of it (so it follows the orbit).
+    let backdrop_mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Rectangle::new(24.0, 24.0).mesh().build());
+    let backdrop = {
+        let mut e = world.spawn((
+            Mesh3d(backdrop_mesh),
+            Transform::from_xyz(0.0, 0.0, -9.0),
+            if backdrop_material.is_some() {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+            layers.clone(),
+            PreviewEntity,
+            ChildOf(camera),
+            Name::new("prism_inspector: preview backdrop"),
+        ));
+        if let Some(m) = backdrop_material {
+            e.insert(MeshMaterial3d(m));
+        }
+        e.id()
+    };
     let mesh = world
         .spawn((
             Mesh3d(mesh),
@@ -252,6 +503,7 @@ fn spawn_scene(world: &mut World, scene: PreviewScene, light: PreviewLight, orbi
         camera,
         mesh,
         light,
+        backdrop,
         target,
     }
 }
@@ -269,11 +521,19 @@ pub(crate) fn set_preview(world: &mut World, material: Option<UntypedAssetId>) {
         }
         Some(id) => {
             if p.parts.is_none() {
-                p.parts = Some(spawn_scene(world, p.scene, p.light, p.orbit));
+                p.parts = Some(spawn_scene(
+                    world,
+                    p.scene,
+                    p.light,
+                    p.orbit,
+                    p.distance,
+                    p.background,
+                ));
             }
             let mesh = p.parts.as_ref().map(|x| x.mesh).expect("built above");
             let current = p.material == Some(id) && p.status == PreviewStatus::Showing;
             if !current {
+                p.wake();
                 p.material = Some(id);
                 let is_2d = prism_asset::is_2d_material(world, id);
                 p.status = match prism_asset::strong_handle(world, id) {
@@ -311,6 +571,7 @@ pub(crate) fn set_scene(world: &mut World, scene: PreviewScene) {
         .remove_resource::<MaterialPreview>()
         .unwrap_or_default();
     if p.scene != scene {
+        p.wake();
         p.scene = scene;
         if let Some(parts) = &p.parts {
             let mesh = world.resource_mut::<Assets<Mesh>>().add(scene.mesh());
@@ -328,6 +589,7 @@ pub(crate) fn set_light(world: &mut World, light: PreviewLight) {
         .remove_resource::<MaterialPreview>()
         .unwrap_or_default();
     if p.light != light {
+        p.wake();
         p.light = light;
         if let Some(parts) = &p.parts {
             let (pos, illuminance, color, ambient) = light.setup();
@@ -356,12 +618,94 @@ pub(crate) fn set_orbit(world: &mut World, yaw: f32, pitch: f32) {
         .unwrap_or_default();
     let orbit = Vec2::new(yaw, pitch.clamp(-MAX_PITCH, MAX_PITCH));
     if p.orbit != orbit {
+        p.wake();
         p.orbit = orbit;
         if let Some(parts) = &p.parts
             && let Ok(mut e) = world.get_entity_mut(parts.camera)
         {
-            e.insert(orbit_transform(orbit.x, orbit.y));
+            e.insert(orbit_transform_at(orbit.x, orbit.y, p.distance));
         }
     }
     world.insert_resource(p);
+}
+
+/// [`InspectorCommand::PreviewDolly`](crate::InspectorCommand): the camera's distance from the
+/// mesh, clamped to [`DISTANCE_RANGE`].
+pub(crate) fn set_dolly(world: &mut World, distance: f32) {
+    let mut p = world
+        .remove_resource::<MaterialPreview>()
+        .unwrap_or_default();
+    let distance = distance.clamp(DISTANCE_RANGE.0, DISTANCE_RANGE.1);
+    if (p.distance - distance).abs() > 1e-4 {
+        p.wake();
+        p.distance = distance;
+        if let Some(parts) = &p.parts
+            && let Ok(mut e) = world.get_entity_mut(parts.camera)
+        {
+            e.insert(orbit_transform_at(p.orbit.x, p.orbit.y, distance));
+        }
+    }
+    world.insert_resource(p);
+}
+
+/// [`InspectorCommand::PreviewBackground`](crate::InspectorCommand): another background.
+pub(crate) fn set_background(world: &mut World, background: PreviewBackground) {
+    let mut p = world
+        .remove_resource::<MaterialPreview>()
+        .unwrap_or_default();
+    if p.background != background {
+        p.wake();
+        p.background = background;
+        if let Some(parts) = &p.parts {
+            let (clear, material) = background_parts(world, background);
+            if let Ok(mut c) = world.get_entity_mut(parts.camera)
+                && let Some(mut cam) = c.get_mut::<Camera>()
+            {
+                cam.clear_color = ClearColorConfig::Custom(clear);
+            }
+            if let Ok(mut b) = world.get_entity_mut(parts.backdrop) {
+                match material {
+                    Some(m) => {
+                        b.insert((MeshMaterial3d(m), Visibility::Inherited));
+                    }
+                    None => {
+                        b.remove::<MeshMaterial3d<StandardMaterial>>();
+                        b.insert(Visibility::Hidden);
+                    }
+                }
+            }
+        }
+    }
+    world.insert_resource(p);
+}
+
+/// Decides whether the preview camera is on. A preview that is not on demand follows its status
+/// (the Materials panel's); one that is draws for [`AWAKE_FRAMES`] after anything woke it, and the
+/// frames count down here. Asset changes (a value of the material, a rebuilt graph) wake it.
+pub(crate) fn drive_camera(
+    mut preview: ResMut<MaterialPreview>,
+    dynamic: Option<Res<Assets<prism_asset::DynamicSurfaceMaterial>>>,
+    standard: Option<Res<Assets<StandardMaterial>>>,
+    mut cameras: Query<&mut Camera, With<PreviewEntity>>,
+    mut backdrop_ready: Local<Option<PreviewBackground>>,
+) {
+    let _ = &mut backdrop_ready;
+    let showing = preview.status == PreviewStatus::Showing;
+    if preview.on_demand && showing {
+        let changed = dynamic.as_ref().is_some_and(|a| a.is_changed())
+            || standard.as_ref().is_some_and(|a| a.is_changed());
+        if changed && preview.awake < AWAKE_FRAMES {
+            preview.awake = AWAKE_FRAMES;
+        }
+    }
+    let on = showing && (!preview.on_demand || preview.awake > 0);
+    if preview.on_demand && preview.awake > 0 {
+        preview.awake -= 1;
+    }
+    if let Some(parts) = &preview.parts
+        && let Ok(mut c) = cameras.get_mut(parts.camera)
+        && c.is_active != on
+    {
+        c.is_active = on;
+    }
 }

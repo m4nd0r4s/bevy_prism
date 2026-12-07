@@ -229,8 +229,13 @@ fn tooltip_of(
             match look.slot {
                 prism_inspector_core::graph::NodeSlot::Unavailable(why) => {
                     let t = b.thumb?;
+                    // By design (the compiler cannot draw it) or only for now (a budget).
+                    let title = match prism_inspector_core::graph::WhyKind::of(&why) {
+                        prism_inspector_core::graph::WhyKind::ByDesign => "No picture, by design",
+                        prism_inspector_core::graph::WhyKind::Budget => "No picture for now",
+                    };
                     Some((
-                        Tooltip::new("No picture").body(why),
+                        Tooltip::new(title).body(why),
                         Rect::from_corners(c.to_view(b.pos + t.min), c.to_view(b.pos + t.max)),
                     ))
                 }

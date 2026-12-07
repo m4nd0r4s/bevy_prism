@@ -60,8 +60,9 @@ pub use history::{HISTORY_LIMIT, History};
 pub use model::*;
 pub use pipelines::PrismPipelines;
 pub use preview::{
-    MAX_PITCH, MaterialPreview, PREVIEW_LAYER, PreviewLight, PreviewScene, PreviewStatus,
-    orbit_transform,
+    AWAKE_FRAMES, DISTANCE_RANGE, MAX_PITCH, MaterialPreview, PREVIEW_DISTANCE, PREVIEW_LAYER,
+    PreviewBackground, PreviewLight, PreviewScene, PreviewStatus, PreviewStyle, orbit_transform,
+    orbit_transform_at,
 };
 pub use refresh::HISTORY;
 pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view, view_in};
@@ -233,6 +234,7 @@ impl Plugin for InspectorCorePlugin {
             .init_resource::<InspectorState>()
             .init_resource::<UndoStack>()
             .init_resource::<MaterialPreview>()
+            .init_resource::<PreviewStyle>()
             .init_resource::<ErrorLog>()
             .init_resource::<prism_compute::PrismTimingSettings>()
             .add_message::<InspectorCommand>()
@@ -242,6 +244,7 @@ impl Plugin for InspectorCorePlugin {
                 Update,
                 command::apply_commands.in_set(InspectorSystems::Commands),
             )
+            .add_systems(PostUpdate, preview::drive_camera)
             // prism-0cz.28: the `*` clears when the reloaded file equals the in-memory value.
             .add_systems(
                 Last,

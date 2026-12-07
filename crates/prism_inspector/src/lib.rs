@@ -58,5 +58,39 @@ impl Plugin for InspectorPlugin {
         shell::notify::build(app);
         overlay::build(app);
         app.add_plugins(debug_ui::UiDebugPlugin);
+        // The preview scenes are drawn on the theme's colors (prism-az1.31).
+        app.add_systems(
+            Update,
+            sync_preview_style.run_if(resource_changed::<theme::PrismTheme>),
+        );
     }
+}
+
+/// Copies the preview colors of the theme into `prism_inspector_core::PreviewStyle` (the core has
+/// no UI and cannot read the theme).
+fn sync_preview_style(
+    theme: Res<theme::PrismTheme>,
+    mut style: ResMut<prism_inspector_core::PreviewStyle>,
+) {
+    let bytes = |t: &bevy::feathers::theme::ThemeToken| {
+        let c = theme.color(t).to_srgba();
+        [
+            (c.red * 255.0).round() as u8,
+            (c.green * 255.0).round() as u8,
+            (c.blue * 255.0).round() as u8,
+        ]
+    };
+    use theme::token;
+    *style = prism_inspector_core::PreviewStyle {
+        clear: theme.color(token::PREVIEW_BG),
+        light: theme.color(token::PREVIEW_BG_LIGHT),
+        checker: [
+            bytes(&token::PREVIEW_CHECKER_A),
+            bytes(&token::PREVIEW_CHECKER_B),
+        ],
+        gradient: [
+            bytes(&token::PREVIEW_GRADIENT_TOP),
+            bytes(&token::PREVIEW_GRADIENT_BOTTOM),
+        ],
+    };
 }

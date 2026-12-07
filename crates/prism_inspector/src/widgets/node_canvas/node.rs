@@ -93,6 +93,8 @@ pub(super) enum PreviewInfo {
         rect: [i32; 4],
         large: bool,
         sphere: bool,
+        /// Older than the graph: drawn dimmed until the atlas catches up.
+        stale: bool,
     },
     /// No thumbnail, and why.
     Why(String),
@@ -107,7 +109,7 @@ impl PreviewInfo {
         match &look.slot {
             NodeSlot::Off => PreviewInfo::Off,
             NodeSlot::Pending => PreviewInfo::Pending { large, sphere },
-            NodeSlot::Tile { rect } => PreviewInfo::Tile {
+            NodeSlot::Tile { rect, stale } => PreviewInfo::Tile {
                 rect: [
                     rect.min.x as i32,
                     rect.min.y as i32,
@@ -116,6 +118,7 @@ impl PreviewInfo {
                 ],
                 large,
                 sphere,
+                stale: *stale,
             },
             NodeSlot::Unavailable(why) => PreviewInfo::Why(why.clone()),
         }
@@ -1575,7 +1578,7 @@ fn spawn_thumb(
     };
     let slot_border = theme.color(&token::NODE_SLOT_BORDER);
     match info {
-        PreviewInfo::Tile { rect, .. } => {
+        PreviewInfo::Tile { rect, stale, .. } => {
             // One entity: the tile is the slot's own image. A tile that is not there (no atlas)
             // is a skeleton, not a black square.
             if let Some(image) = atlas {
@@ -1591,6 +1594,8 @@ fn spawn_thumb(
                             rect[2] as f32,
                             rect[3] as f32,
                         )),
+                        // A picture older than the graph is dimmed until the new one is drawn.
+                        color: Color::WHITE.with_alpha(if *stale { 0.45 } else { 1.0 }),
                         ..default()
                     },
                     frame,
@@ -1653,7 +1658,15 @@ fn spawn_thumb(
                 ChildOf(slot),
             ));
             commands.spawn((
-                Text::new("no picture"),
+                Text::new(match info {
+                    PreviewInfo::Why(why) => {
+                        format!(
+                            "no picture: {}",
+                            prism_inspector_core::graph::why_short(why)
+                        )
+                    }
+                    _ => "no picture".to_string(),
+                }),
                 font(theme, TextRole::Caption),
                 LineHeight::Px(size.y - 2.0),
                 TextColor(theme.color(&token::TEXT_TERTIARY)),

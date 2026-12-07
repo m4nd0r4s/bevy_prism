@@ -481,3 +481,41 @@ fn the_example_chain_is_canonical_and_every_node_has_a_thumbnail() {
     );
     assert_eq!(c.previews.len(), ids.len());
 }
+
+/// prism-az1.81: what the 71-node rock graph has for thumbnails when every node is asked for. Of
+/// 71 nodes 42 can be drawn; the triplanar nodes and everything downstream of them sample with
+/// screen-space derivatives, which a thumbnail cannot, and the output has no value: those 29 have
+/// no picture **by design**, which the editor must say, and must not count against the tile budget
+/// (it used to cap the request at 32 nodes before knowing, so most boxes ended empty).
+#[test]
+fn the_rock_graph_has_a_picture_for_42_nodes_and_a_reason_for_the_other_29() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bevy_prism/assets");
+    let read = |p: &str| parse(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
+    let rock = read("materials/rock_graph.pgraph");
+    let mut store = GraphStore::new();
+    store.insert(
+        "materials/lib/wet_grade.pgraph",
+        read("materials/lib/wet_grade.pgraph"),
+    );
+    let ids: Vec<String> = rock.nodes.iter().map(|n| n.id.clone()).collect();
+    let c = compile(
+        &rock,
+        &lib(),
+        &CompileOptions {
+            path: "materials/rock_graph.pgraph".into(),
+            mode: Mode::Preview(ids.clone()),
+            store,
+            ..Default::default()
+        },
+    );
+    assert!(c.ok(), "{:?}", c.diagnostics);
+    assert_eq!(c.previews.len(), 71);
+    let ready = c.previews.iter().filter(|p| p.ready()).count();
+    assert_eq!(ready, 42);
+    let by_derivatives = c
+        .previews
+        .iter()
+        .filter(|p| matches!(&p.state, PreviewState::Unavailable(w) if w.contains("derivatives")))
+        .count();
+    assert_eq!(by_derivatives, 28, "the triplanar chain");
+}

@@ -585,12 +585,12 @@ fn one_pipeline_per_graph_one_compile_per_structural_edit_and_nothing_when_close
         "a burst is one text"
     );
 
-    // The canvas closes: no tiles, the camera off, nothing counts.
+    // The canvas closes: the camera off and nothing counts. The tiles stay (the atlas keeps its
+    // pixels): coming back must not redraw them (prism-az1.81).
     r.cmd(PreviewCommand::SetActive(false));
     r.gpu.update_n(3);
     let (compiles, draws) = (r.previews().stats.compiles, r.previews().stats.draws);
-    assert!(r.previews().tiles().is_empty());
-    assert_eq!(r.previews().stats.tiles, 0);
+    assert_eq!(r.previews().tiles().len(), NODES.len(), "the tiles stay");
     let camera = r.previews().camera().expect("the camera exists");
     assert!(!r.gpu.world().get::<Camera>(camera).unwrap().is_active);
     // Edits while closed cost nothing either.
@@ -609,6 +609,138 @@ fn one_pipeline_per_graph_one_compile_per_structural_edit_and_nothing_when_close
     assert_eq!(r.previews().stats.draws, draws, "no draw while closed");
     assert!(!r.gpu.world().get::<Camera>(camera).unwrap().is_active);
     assert_eq!(r.previews().status(), &ThumbStatus::Off);
+}
+
+/// prism-az1.81: closing the canvas (or leaving the tab) and coming back shows the same pictures
+/// at once: no compile, no draw, every box a tile in the first frame, and the atlas holds the same
+/// pixels. Only an edit made meanwhile costs a compile, and the pictures are dimmed (stale) until
+/// it is drawn.
+#[test]
+fn coming_back_to_the_canvas_redraws_nothing_and_an_edit_meanwhile_marks_the_pictures_stale() {
+    let text = golden("g7/texture_chain.pgraph");
+    let Some(mut r) = rig("preview_switch_back", &[(PATH, text.clone())], PATH) else {
+        return;
+    };
+    r.open(PATH, &text);
+    r.view(PATH, &NODES);
+    r.settle(NODES.len());
+    let graph = prism_nodes::parse(&text).unwrap();
+    let slots = |r: &Rig| -> Vec<NodeSlot> {
+        NODES
+            .iter()
+            .map(|n| r.previews().slot(PATH, &graph, graph.node(n).unwrap()))
+            .collect()
+    };
+    assert!(
+        slots(&r)
+            .iter()
+            .all(|s| matches!(s, NodeSlot::Tile { stale: false, .. })),
+        "{:?}",
+        slots(&r)
+    );
+    let before = r.atlas();
+    r.cmd(PreviewCommand::SetContinuous(false));
+    r.gpu.update_n(8);
+    let (compiles, draws) = (r.previews().stats.compiles, r.previews().stats.draws);
+    // Away: the tab, the canvas.
+    r.cmd(PreviewCommand::SetActive(false));
+    r.gpu.update_n(20);
+    assert_eq!(r.previews().stats.draws, draws);
+    // Back: the first frame already has every tile, and nothing was compiled or drawn.
+    r.cmd(PreviewCommand::SetActive(true));
+    r.gpu.update_n(1);
+    assert!(
+        slots(&r)
+            .iter()
+            .all(|s| matches!(s, NodeSlot::Tile { stale: false, .. })),
+        "every box is a picture in the first frame back: {:?}",
+        slots(&r)
+    );
+    r.gpu.update_n(30);
+    assert_eq!(r.previews().stats.compiles, compiles, "no compile");
+    assert_eq!(r.previews().stats.draws, draws, "no draw");
+    assert_eq!(r.previews().status(), &ThumbStatus::On);
+    // The same pixels (the atlas image was not touched).
+    let after = r.atlas();
+    let tags: Vec<u32> = NODES.iter().map(|n| r.tag_of(n)).collect();
+    for t in tags {
+        assert_eq!(
+            r.tile(&before, t),
+            r.tile(&after, t),
+            "tile {t} is the same picture"
+        );
+    }
+    r.cmd(PreviewCommand::SetContinuous(false));
+    r.gpu.update_n(8);
+
+    // An edit while away: back, the pictures are the old ones, dimmed, until the new text is
+    // compiled and drawn.
+    r.cmd(PreviewCommand::SetActive(false));
+    r.gpu.update_n(3);
+    r.send(C::SetConst {
+        node: "blend".into(),
+        port: Some("blend".into()),
+        value: Lit::Vec(vec![0.9, 0.1, 0.1]),
+        is_final: true,
+    });
+    r.gpu.update_n(10);
+    r.cmd(PreviewCommand::SetActive(true));
+    r.gpu.update_n(2);
+    assert!(
+        slots(&r)
+            .iter()
+            .all(|s| matches!(s, NodeSlot::Tile { stale: true, .. })),
+        "the old pictures, dimmed: {:?}",
+        slots(&r)
+    );
+    r.gpu.update_n(30);
+    assert_eq!(r.previews().stats.compiles, compiles + 1, "one compile");
+    assert!(
+        slots(&r)
+            .iter()
+            .all(|s| matches!(s, NodeSlot::Tile { stale: false, .. })),
+        "fresh again: {:?}",
+        slots(&r)
+    );
+}
+
+/// prism-az1.81: a node that has no picture by design does not take a tile of the budget, one that
+/// could have a picture and has no tile says so, and neither is a skeleton forever.
+#[test]
+fn nodes_without_a_picture_by_design_do_not_use_the_budget_and_the_rest_say_why() {
+    let text = golden("g7/texture_chain.pgraph");
+    let Some(mut r) = rig("preview_budget", &[(PATH, text.clone())], PATH) else {
+        return;
+    };
+    r.open(PATH, &text);
+    // `ddx` cannot be drawn. Open its eye, list it first, and give the budget two tiles.
+    r.cmd(PreviewCommand::SetNodeVisible {
+        path: PATH.into(),
+        node: "ddx".into(),
+        visible: true,
+    });
+    r.cmd(PreviewCommand::SetCap(2));
+    r.view(PATH, &["ddx", "blend", "lum", "post", "normal"]);
+    // (Two tiles and `ddx`'s reason: the other two are over the budget.)
+    r.settle(3);
+    let graph = prism_nodes::parse(&text).unwrap();
+    let slot = |r: &Rig, id: &str| r.previews().slot(PATH, &graph, graph.node(id).unwrap());
+    assert!(
+        matches!(slot(&r, "ddx"), NodeSlot::Unavailable(w) if w.contains("derivatives")),
+        "{:?}",
+        slot(&r, "ddx")
+    );
+    // The two tiles are the first two nodes that can be drawn, not `ddx` and `blend`.
+    assert!(matches!(slot(&r, "blend"), NodeSlot::Tile { .. }));
+    assert!(matches!(slot(&r, "lum"), NodeSlot::Tile { .. }));
+    for n in ["post", "normal"] {
+        assert!(
+            matches!(slot(&r, n), NodeSlot::Unavailable(w) if w == prism_inspector_core::graph::OVER_BUDGET),
+            "{n}: {:?}",
+            slot(&r, n)
+        );
+    }
+    assert_eq!(r.previews().tiles().len(), 2);
 }
 
 /// The global switch and the eye: a node whose eye is closed has no tile and no slot, the global

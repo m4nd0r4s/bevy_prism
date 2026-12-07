@@ -21,10 +21,15 @@
 //! | panning to nodes that have no tile | one compile, once the view has been still for the debounce |
 //!
 //! Only the nodes **in view** get a tile (the canvas sends them with [`PreviewCommand::SetView`]),
-//! at most [`GraphPreviews::cap`] (32), and nothing runs while the canvas is closed
-//! ([`PreviewCommand::SetActive`]): the camera is inactive and the tiles do not exist. The atlas
-//! is drawn for a few frames after anything changed and then left alone: Bevy's view targets do
-//! not keep their contents between frames, so it is redrawn **whole** when any tile is dirty.
+//! at most [`GraphPreviews::cap`] **ready** ones (64: a node that has no picture by design, such as
+//! a triplanar sample that needs screen derivatives, takes none of the budget, prism-az1.81), and
+//! nothing is drawn while the canvas is closed ([`PreviewCommand::SetActive`]): the camera is
+//! inactive, but the tiles and the atlas **stay** (the image keeps its pixels), so closing the
+//! canvas or switching tabs and coming back shows the same pictures at once, with no compile and no
+//! draw when nothing changed (the cache is the atlas itself, keyed by graph, node and the compiled
+//! text). The atlas is drawn for a few frames after anything changed and then left alone: Bevy's
+//! view targets do not keep their contents between frames, so it is redrawn **whole** when any
+//! tile is dirty.
 //!
 //! # "Preview this node"
 //!
@@ -128,8 +133,8 @@ fn probe_atlas(
 /// Tiles in the atlas.
 pub const MAX_TILES: usize = (ATLAS_TILES * ATLAS_TILES) as usize;
 
-/// How many nodes get a tile at most, by default (a setting).
-pub const DEFAULT_CAP: usize = 32;
+/// How many ready nodes get a tile at most, by default (a setting): the whole atlas.
+pub const DEFAULT_CAP: usize = MAX_TILES;
 
 /// How long the canvas must be still, in seconds, before a structural edit (or a new set of nodes
 /// in view) compiles the preview.
@@ -245,6 +250,21 @@ pub struct NodeOpts {
     pub shape: Option<ThumbShape>,
 }
 
+/// What the main preview of the graph workspace remembers about one graph (M5 of the proposal):
+/// saved in the file's `preview: (..)`, read back when the graph is first looked at, applied to the
+/// shared preview scene by the workspace.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MainPrefs {
+    /// The mesh.
+    pub mesh: Option<crate::preview::PreviewScene>,
+    /// The light preset.
+    pub lighting: Option<crate::preview::PreviewLight>,
+    /// The background.
+    pub background: Option<crate::preview::PreviewBackground>,
+    /// The node pinned on the preview ("Previewing node"); `None` shows the material.
+    pub pin: Option<String>,
+}
+
 /// What a node's box shows in its preview slot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeSlot {
@@ -256,10 +276,58 @@ pub enum NodeSlot {
     Tile {
         /// The part of the atlas image.
         rect: Rect,
+        /// The picture is older than the graph (the text changed and the atlas has not been
+        /// compiled and drawn for it yet): the box shows it dimmed.
+        stale: bool,
     },
     /// No thumbnail, and why.
     Unavailable(String),
 }
+
+/// Why a node has no thumbnail, in the words of the tooltip: by design (the compiler cannot draw
+/// it), or because of a budget (more nodes than tiles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyKind {
+    /// The node cannot be drawn: a property of the node and its graph.
+    ByDesign,
+    /// It could be drawn, but there is no tile for it now.
+    Budget,
+}
+
+impl WhyKind {
+    /// The kind of a reason: the budget's own text, or the compiler's.
+    pub fn of(why: &str) -> Self {
+        if why == OVER_BUDGET {
+            WhyKind::Budget
+        } else {
+            WhyKind::ByDesign
+        }
+    }
+}
+
+/// The first words of a reason the compiler gave, short enough for the node box ("screen
+/// derivatives", "no value", "vertex value").
+pub fn why_short(why: &str) -> &'static str {
+    if why.contains("derivatives") {
+        "screen derivatives"
+    } else if why.contains("output node") {
+        "no value of its own"
+    } else if why.contains("Varying") || why.contains("vertex()") || why.contains("vertex value") {
+        "a vertex value"
+    } else if why.contains("not connected") {
+        "not connected"
+    } else if why.contains("has an error") {
+        "the node has an error"
+    } else if why == OVER_BUDGET {
+        "over the tile budget"
+    } else {
+        "cannot be drawn"
+    }
+}
+
+/// The reason of a node that could be drawn but has no tile now.
+pub const OVER_BUDGET: &str = "not drawn: there are more thumbnails in view than the atlas holds. \
+Zoom in, close the eye of some nodes, or raise the tile cap";
 
 /// What the canvas draws for a node's preview: the eye, the slot, the size and the shape.
 #[derive(Clone, Debug, PartialEq)]
@@ -342,6 +410,14 @@ pub enum PreviewCommand {
         /// The node ids.
         nodes: Vec<String>,
     },
+    /// Records the main preview's mesh, light preset, background and pinned node for the graph
+    /// `path` (what the next save writes). The scene itself is changed by the `InspectorCommand`s.
+    SetMain {
+        /// The graph's asset path.
+        path: String,
+        /// The state.
+        prefs: MainPrefs,
+    },
     /// Rotates the light of the light nodes' thumbnails and previews (degrees).
     SetLight {
         /// Around the vertical axis.
@@ -378,6 +454,8 @@ pub struct PreviewStats {
 #[derive(Default)]
 struct GraphState {
     opts: BTreeMap<String, NodeOpts>,
+    /// The main preview's state, as the file held it and as it was changed.
+    main: MainPrefs,
     in_view: Vec<String>,
     /// The choices the file holds were read (a graph whose file was never read keeps its own on
     /// save: nothing here is the author's yet).
@@ -475,6 +553,13 @@ pub struct GraphPreviews {
     open_cache: Option<Arc<Open>>,
     /// What `bump_if_changed` last hashed: when none of it moved, nothing is formatted.
     quick_key: Option<(u64, u64, u32, bool, ThumbStatus)>,
+    /// The compiled text (`Session::key`) the atlas was compiled for: when the session's is
+    /// another, the pictures are older than the graph (stale).
+    compiled_key: Option<u64>,
+    /// The pictures are older than the graph.
+    stale: bool,
+    /// The nodes in view that could have a thumbnail and have none because of the budget.
+    over_budget: BTreeSet<String>,
     /// Grows whenever the atlas's tiles are replaced (a different set, or none).
     tiles_rev: u64,
     /// What the tiles were last worked out for: when it is the same the work is skipped.
@@ -528,6 +613,9 @@ impl Default for GraphPreviews {
             last_assigned: Vec::new(),
             open_cache: None,
             quick_key: None,
+            compiled_key: None,
+            stale: false,
+            over_budget: BTreeSet::new(),
             tiles_rev: 0,
             tiles_key: None,
             view_gen: 0,
@@ -622,6 +710,25 @@ impl GraphPreviews {
         }
         // What was chosen before the file was looked at (a command, a script) wins over the file.
         if let Some(p) = &graph.preview {
+            let main = MainPrefs {
+                mesh: p
+                    .mesh
+                    .as_deref()
+                    .and_then(crate::preview::PreviewScene::from_name),
+                lighting: p
+                    .lighting
+                    .as_deref()
+                    .and_then(crate::preview::PreviewLight::from_name),
+                background: p
+                    .background
+                    .as_deref()
+                    .and_then(crate::preview::PreviewBackground::from_name),
+                pin: p.pin.clone(),
+            };
+            let st = self.state(path);
+            if st.main == MainPrefs::default() {
+                st.main = main;
+            }
             if let Some((az, el)) = p.light
                 && self.light == Vec2::splat(51.3)
             {
@@ -659,12 +766,35 @@ impl GraphPreviews {
             });
         }
         let default_light = Vec2::splat(51.3);
+        let main = self.main(path);
         let prefs = prism_nodes::PreviewPrefs {
             light: (self.light != default_light).then_some((self.light.x, self.light.y)),
             size: (self.default_size != ThumbSize::Small)
                 .then(|| self.default_size.name().to_string()),
+            // What is not the default is written; the defaults are the absence of a field.
+            mesh: main
+                .mesh
+                .filter(|m| *m != crate::preview::PreviewScene::default())
+                .map(|m| m.label().to_string()),
+            lighting: main
+                .lighting
+                .filter(|l| *l != crate::preview::PreviewLight::default())
+                .map(|l| l.label().to_string()),
+            background: main
+                .background
+                .filter(|b| *b != crate::preview::PreviewBackground::default())
+                .map(|b| b.label().to_string()),
+            pin: main.pin.clone(),
         };
-        graph.preview = (prefs.light.is_some() || prefs.size.is_some()).then_some(prefs);
+        graph.preview = (!prefs.is_empty()).then_some(prefs);
+    }
+
+    /// The main preview's state for the graph `path`.
+    pub fn main(&self, path: &str) -> MainPrefs {
+        self.graphs
+            .get(path)
+            .map(|g| g.main.clone())
+            .unwrap_or_default()
     }
 
     /// The choices made for `node` of the graph `path`.
@@ -741,6 +871,9 @@ impl GraphPreviews {
         let Some(c) = self.compiled.as_ref().filter(|c| c.path == path) else {
             return NodeSlot::Pending;
         };
+        if self.over_budget.contains(&node.id) {
+            return NodeSlot::Unavailable(OVER_BUDGET.to_string());
+        }
         match c.previews.iter().find(|p| p.node == node.id) {
             Some(p) => match &p.state {
                 PreviewState::Ready { .. } => {
@@ -754,6 +887,7 @@ impl GraphPreviews {
                     if drawn {
                         NodeSlot::Tile {
                             rect: self.tile_rect(p.tag),
+                            stale: self.stale,
                         }
                     } else {
                         NodeSlot::Pending
@@ -835,7 +969,7 @@ impl GraphPreviews {
         // size or the switch: when none of them moved there is nothing to format and hash.
         let quick = (
             self.stats.compiles,
-            self.tiles_rev + self.drawn_rev,
+            self.tiles_rev + self.drawn_rev + u64::from(self.stale),
             self.tile_px,
             self.enabled,
             self.status.clone(),
@@ -846,13 +980,15 @@ impl GraphPreviews {
         self.quick_key = Some(quick);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!(
-            "{:?}{:?}{:?}{}{}{:?}",
+            "{:?}{:?}{:?}{}{}{:?}{}{:?}",
             self.status,
             self.tiles(),
             self.previews(),
             self.tile_px,
             self.enabled,
-            self.drawn
+            self.drawn,
+            self.stale,
+            self.over_budget
         )
         .hash(&mut h);
         let key = h.finish();
@@ -917,6 +1053,7 @@ impl GraphPreviews {
                 self.view_gen += 1;
                 self.state(&path).in_view = nodes;
             }
+            PreviewCommand::SetMain { path, prefs } => self.state(&path).main = prefs,
             PreviewCommand::SetLight { azimuth, elevation } => {
                 self.light = Vec2::new(azimuth, elevation);
             }
@@ -962,7 +1099,13 @@ fn spawn_scene(world: &mut World) -> Scene {
             Camera {
                 // Before the cameras of the game, the UI and the material preview.
                 order: -110,
-                clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.1, 0.12)),
+                clear_color: ClearColorConfig::Custom(
+                    world
+                        .get_resource::<crate::preview::PreviewStyle>()
+                        .copied()
+                        .unwrap_or_default()
+                        .clear,
+                ),
                 is_active: false,
                 viewport: Some(Viewport {
                     physical_position: UVec2::ZERO,
@@ -1022,6 +1165,18 @@ fn teardown(world: &mut World, p: &mut GraphPreviews) {
     if !p.drawn.is_empty() {
         p.drawn.clear();
         p.drawn_rev += 1;
+    }
+}
+
+/// Turns the atlas camera off and stops the drawing, keeping the tiles, the atlas image and what
+/// was drawn: what a closed canvas costs (nothing), and what makes coming back free.
+fn suspend(world: &mut World, p: &mut GraphPreviews) {
+    p.drawing = None;
+    if let Some(scene) = &p.scene
+        && let Some(mut c) = world.get_mut::<Camera>(scene.camera)
+        && c.is_active
+    {
+        c.is_active = false;
     }
 }
 
@@ -1241,6 +1396,17 @@ fn wanted(p: &GraphPreviews, open: &Open) -> Arc<Vec<String>> {
 }
 
 fn compute_wanted(p: &GraphPreviews, open: &Open) -> Vec<String> {
+    // The request is as long as the atlas: a node with no picture by design takes a tag and no
+    // tile, so the budget (`cap`) is counted over the nodes that turn out ready (`place_tiles`).
+    in_view_with_eye(p, open)
+        .into_iter()
+        .take(MAX_TILES)
+        .collect()
+}
+
+/// The nodes in view with their eye open, in priority order, however many (what `wanted` takes
+/// the first `MAX_TILES` of).
+fn in_view_with_eye(p: &GraphPreviews, open: &Open) -> Vec<String> {
     let Some(g) = p.graphs.get(&open.path) else {
         return Vec::new();
     };
@@ -1251,7 +1417,6 @@ fn compute_wanted(p: &GraphPreviews, open: &Open) -> Vec<String> {
                 .node(id)
                 .is_some_and(|n| p.eye(&open.path, &open.graph, n))
         })
-        .take(p.cap.min(MAX_TILES))
         .cloned()
         .collect()
 }
@@ -1303,8 +1468,26 @@ fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditE
     let want = wanted(p, open);
     // A different graph starts over; the same graph waits for the view and the text to settle.
     let new_graph = p.compiled_for.as_ref().map(|c| &c.0) != Some(&open.path);
-    if new_graph && matches!(p.status, ThumbStatus::Unsupported(_) | ThumbStatus::Off) {
+    // Back from a closed canvas (the status went Off but the tiles stayed): the same graph's
+    // pictures are what the boxes show again.
+    let have_tiles = p.compiled.as_ref().is_some_and(|c| c.path == open.path);
+    if (new_graph || have_tiles)
+        && matches!(p.status, ThumbStatus::Unsupported(_) | ThumbStatus::Off)
+    {
         p.status = ThumbStatus::On;
+    }
+    // The pictures are older than the graph while the session's compiled text is not the one the
+    // atlas was compiled for (a structural edit the debounce has not caught up with).
+    let session_key = world
+        .resource::<GraphEditor>()
+        .current()
+        .and_then(|s| s.key);
+    let stale = have_tiles
+        && p.compiled_key.is_some()
+        && session_key.is_some()
+        && p.compiled_key != session_key;
+    if stale != p.stale {
+        p.stale = stale;
     }
     if p.seen_rev.as_ref().map(|r| (&r.0, r.1)) != Some((&open.path, open.revision)) {
         p.seen_rev = Some((open.path.clone(), open.revision, now));
@@ -1371,8 +1554,10 @@ fn compile_atlas(
     };
     let compiled = session.compile_preview(env, Mode::Preview(ids.clone()), true);
     let seed = session.material_seed(env);
+    let session_key = session.key;
     p.stats.compiles += 1;
     p.compiled_for = Some((open.path.clone(), open.revision));
+    p.compiled_key = session_key;
     if !compiled.ok() {
         let msg = compiled
             .errors()
@@ -1467,12 +1652,14 @@ fn place_tiles(
     now: f32,
 ) {
     let want = wanted(p, open);
+    // The tiles: the first `cap` ready nodes of the request, in priority order (the previews are
+    // in tag order, which keeps a tag with its node while panning, not in priority order).
     let want_tiles: Vec<(String, u32, ThumbShape, ThumbSize)> =
         match p.compiled.as_ref().filter(|c| c.path == open.path) {
-            Some(c) => c
-                .previews
+            Some(c) => want
                 .iter()
-                .filter(|pv| pv.ready() && want.contains(&pv.node))
+                .filter_map(|id| c.previews.iter().find(|pv| pv.node == *id && pv.ready()))
+                .take(p.cap.clamp(1, MAX_TILES))
                 .map(|pv| {
                     let chain = match &pv.state {
                         PreviewState::Ready { chain, .. } => *chain,
@@ -1486,6 +1673,29 @@ fn place_tiles(
                 .collect(),
             None => Vec::new(),
         };
+    // The nodes that could have a picture and have no tile: ready ones beyond the cap, and the
+    // ones in view that did not fit in the request.
+    let over: BTreeSet<String> = match p.compiled.as_ref().filter(|c| c.path == open.path) {
+        Some(c) => {
+            let tiled: BTreeSet<&String> = want_tiles.iter().map(|t| &t.0).collect();
+            let known: BTreeSet<&String> = c.previews.iter().map(|pv| &pv.node).collect();
+            let ready_beyond = want
+                .iter()
+                .filter(|id| {
+                    c.previews.iter().any(|pv| pv.node == **id && pv.ready()) && !tiled.contains(id)
+                })
+                .cloned();
+            let outside = in_view_with_eye(p, open)
+                .into_iter()
+                .filter(|id| !want.contains(id) && !known.contains(id));
+            ready_beyond.chain(outside).collect()
+        }
+        None => BTreeSet::new(),
+    };
+    if over != p.over_budget {
+        p.over_budget = over;
+        p.generation += 1;
+    }
     // A large thumbnail needs a 128 px tile for the whole atlas.
     let tile_px = if want_tiles.iter().any(|t| t.3 == ThumbSize::Large) {
         TILE_PX * 2
@@ -1727,8 +1937,15 @@ pub(crate) fn update_previews(world: &mut World) {
         .get_resource::<GraphEditor>()
         .is_some_and(|e| e.current().is_some());
     if !have_session || !(wants_thumbs || sphere_wanted) {
-        if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) || p.drawing.is_some() {
-            teardown(world, &mut p);
+        // A closed canvas (or another tab) does not draw and does not compile, but it keeps the
+        // tiles and the atlas: coming back shows the pictures at once. Only the switch being off
+        // or no graph being open frees them.
+        if !have_session || !p.enabled {
+            if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) || p.drawing.is_some() {
+                teardown(world, &mut p);
+            }
+        } else {
+            suspend(world, &mut p);
         }
         p.status = ThumbStatus::Off;
         if !have_session {
@@ -1751,8 +1968,13 @@ pub(crate) fn update_previews(world: &mut World) {
     if let Some(open) = open.as_deref() {
         if wants_thumbs {
             thumbnails(world, &mut p, open, &env, now);
-        } else if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) {
-            teardown(world, &mut p);
+        } else if !p.enabled {
+            if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) {
+                teardown(world, &mut p);
+            }
+            p.status = ThumbStatus::Off;
+        } else {
+            suspend(world, &mut p);
             p.status = ThumbStatus::Off;
         }
     }

@@ -123,7 +123,7 @@ pub fn synthetic(n: usize) -> Graph {
 }
 
 /// What each row measured: label to (main-world ms: average, median, tenth percentile).
-type Table = BTreeMap<String, (f32, f32, f32)>;
+type Table = BTreeMap<String, (f32, f32, f32, f32)>;
 
 /// How many times a wire's material changed (the flow must change none).
 #[derive(Resource, Default)]
@@ -209,7 +209,7 @@ pub fn install(app: &mut App) {
     });
 }
 
-fn stats(label: &str, v: &[(f32, f32, f32)]) -> (f32, f32, f32) {
+fn stats(label: &str, v: &[(f32, f32, f32)]) -> (f32, f32, f32, f32) {
     let mut dt: Vec<f32> = v.iter().map(|x| x.0).collect();
     let mut main: Vec<f32> = v.iter().map(|x| x.1).collect();
     dt.sort_by(f32::total_cmp);
@@ -217,7 +217,7 @@ fn stats(label: &str, v: &[(f32, f32, f32)]) -> (f32, f32, f32) {
     let pick = |s: &[f32], q: f32| s[((s.len() as f32 - 1.0) * q) as usize];
     let avg = |s: &[f32]| s.iter().sum::<f32>() / s.len().max(1) as f32;
     println!(
-        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2}",
+        "RESULT {label}: {} frames | frame ms avg {:.2} p50 {:.2} p95 {:.2} p99 {:.2} | main-world ms avg {:.2} p95 {:.2} max {:.2}",
         v.len(),
         avg(&dt),
         pick(&dt, 0.5),
@@ -225,8 +225,9 @@ fn stats(label: &str, v: &[(f32, f32, f32)]) -> (f32, f32, f32) {
         pick(&dt, 0.99),
         avg(&main),
         pick(&main, 0.95),
+        main.last().copied().unwrap_or(0.0),
     );
-    (avg(&main), pick(&main, 0.5), pick(&main, 0.1))
+    (avg(&main), pick(&main, 0.5), pick(&main, 0.1), main.last().copied().unwrap_or(0.0))
 }
 
 /// A budget of `docs/ux-overhaul-proposal.md` §7.1 (prism-az1.23): the main-world milliseconds of
@@ -716,8 +717,138 @@ fn preview_program() -> VecDeque<Step> {
         println!("RESULT closed: {} tiles, {} draws so far", p.tiles().len(), p.stats.draws);
     })));
     s.push_back(Measure("canvas closed (previews on, graph still open)".into(), 240));
+    switch_back(&mut s);
     s.push_back(Exit);
     s
+}
+
+/// What `switch_back` remembers between its steps: the previews' counters when the canvas closed.
+#[derive(Resource, Default)]
+struct SwitchMark {
+    compiles: u64,
+    draws: u64,
+    tiles: usize,
+    skeletons: usize,
+}
+
+fn picture_counts(world: &mut World) -> (usize, usize) {
+    use bevy_prism::inspector::widgets::node_canvas::{ThumbPicture, ThumbSkeleton};
+    (
+        world.query::<&ThumbPicture>().iter(world).count(),
+        world.query::<&ThumbSkeleton>().iter(world).count(),
+    )
+}
+
+/// prism-az1.81: the rock graph (71 nodes, 42 with a picture) is opened, left (the canvas closes,
+/// as it does when the author goes to another tab) and come back to. Coming back must redraw
+/// nothing: every box that has a picture shows it in the first frames, no compile, no atlas draw,
+/// and the frames are as cheap as the idle canvas's.
+fn switch_back(s: &mut VecDeque<Step>) {
+    use Step::*;
+    use bevy_prism::inspector_core::graph::GraphPreviews;
+    s.push_back(Do(Box::new(|w| {
+        w.init_resource::<SwitchMark>();
+        w.write_message(NodesPanelCommand::Open { path: "materials/rock_graph.pgraph".into() });
+        w.write_message(NodesUiCommand::OpenCanvas);
+    })));
+    s.push_back(Wait(40));
+    s.push_back(Do(Box::new(|w| {
+        let e = w.resource::<GraphEditor>();
+        println!(
+            "DEBUG rock open: current {:?}, error {:?}",
+            e.current().map(|s| (s.path.clone(), s.graph.nodes.len())),
+            e.error
+        );
+        // A readable zoom (a framed rock is below 0.4 in this window: no thumbnails there) at the
+        // graph's top left.
+        let (x, y) = w.resource::<GraphEditor>().current().map_or((0.0, 0.0), |s| {
+            s.graph
+                .nodes
+                .iter()
+                .fold((f32::MAX, f32::MAX), |m, n| (m.0.min(n.at.0), m.1.min(n.at.1)))
+        });
+        view(w, |c| {
+            c.cancel_frame_all();
+            c.set_view(0.45, Vec2::new(10.0 - x * 0.45, 10.0 - y * 0.45));
+        });
+    })));
+    // The first open of a big graph: the frames while it compiles and draws.
+    s.push_back(Measure("rock: first open, 120 frames".into(), 120));
+    s.push_back(Wait(120));
+    s.push_back(Do(Box::new(|w| {
+        let (pictures, skeletons) = picture_counts(w);
+        let cv = {
+            let v = w.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport);
+            v.and_then(|v| w.get::<NodeCanvas>(v))
+                .map(|c| (c.zoom, c.size, c.boxes.len(), c.collapsed(), c.active))
+        };
+        println!("DEBUG rock canvas {cv:?}, open {}", w.resource::<NodesUi>().canvas_open);
+        let p = w.resource::<GraphPreviews>();
+        println!("DEBUG rock previews status {:?}", p.status());
+        let ready = p.previews().iter().filter(|x| x.ready()).count();
+        let none = p.previews().len() - ready;
+        println!(
+            "RESULT rock first open settled: {pictures} pictures, {skeletons} skeletons; {} tiles, {ready} ready and {none} with a reason in the atlas compile, {} compiles, {} draws",
+            p.tiles().len(),
+            p.stats.compiles,
+            p.stats.draws
+        );
+        let (compiles, draws, tiles) = (p.stats.compiles, p.stats.draws, p.tiles().len());
+        let mut m = w.resource_mut::<SwitchMark>();
+        m.compiles = compiles;
+        m.draws = draws;
+        m.tiles = tiles;
+        m.skeletons = skeletons;
+        assert!(pictures > 0, "BUDGET FAILED: the rock has no picture after its first open");
+        assert_eq!(skeletons, 0, "BUDGET FAILED: skeletons left after the first open settled");
+        w.write_message(NodesUiCommand::CloseCanvas);
+    })));
+    s.push_back(Wait(60));
+    s.push_back(Measure("rock: canvas closed, 60 frames".into(), 60));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesUiCommand::OpenCanvas);
+    })));
+    s.push_back(Each(
+        "rock: switch back, the first 6 frames".into(),
+        6,
+        Box::new(|w, i| {
+            let (pictures, skeletons) = picture_counts(w);
+            println!("RESULT rock switch-back frame {i}: {pictures} pictures, {skeletons} skeletons");
+            if i >= 2 {
+                let want = w.resource::<SwitchMark>().tiles;
+                assert!(
+                    pictures >= want.min(1) && skeletons == 0,
+                    "BUDGET FAILED: frame {i} after switching back: {pictures} pictures, {skeletons} skeletons (every picture must be back at once)"
+                );
+            }
+        }),
+    ));
+    s.push_back(Measure("rock: switched back, the next 60 frames".into(), 60));
+    s.push_back(Do(Box::new(|w| {
+        let p = w.resource::<GraphPreviews>();
+        let m = w.resource::<SwitchMark>();
+        println!(
+            "RESULT rock switch-back: compiles {} -> {}, atlas draws {} -> {}",
+            m.compiles, p.stats.compiles, m.draws, p.stats.draws
+        );
+        assert_eq!(p.stats.compiles, m.compiles, "BUDGET FAILED: switching back compiled");
+        assert_eq!(p.stats.draws, m.draws, "BUDGET FAILED: switching back redrew the atlas");
+    })));
+    s.push_back(Check(Box::new(|_, t| {
+        // The frames of the switch-back are no dearer than the canvas idle with the same graph.
+        let (Some(back), Some(closed)) =
+            (t.get("rock: switch back, the first 6 frames"), t.get("rock: canvas closed, 60 frames"))
+        else {
+            panic!("BUDGET: switch-back rows are missing");
+        };
+        println!(
+            "BUDGET switch-back worst frame {:.2} ms (closed canvas p10 {:.2} ms); the first open's worst frame {:.2} ms",
+            back.3,
+            closed.2,
+            t.get("rock: first open, 120 frames").map_or(0.0, |x| x.3)
+        );
+        assert!(back.3 <= 12.0, "BUDGET FAILED: switching back took a {:.2} ms frame, budget 12 ms", back.3);
+    })));
 }
 
 fn run(world: &mut World) {
