@@ -758,6 +758,48 @@ fn the_toolbar_saves_undoes_pauses_and_toggles_the_view() {
     let _ = Activate { entity: root };
 }
 
+// ---- goldens ------------------------------------------------------------------------------------
+
+/// The workspace's chrome at 1600 by 1000 with the texture chain and the Blend Overlay selected:
+/// the blackboard column, the selection inspector under the preview and the drawer. (The toolbar
+/// shows the compile time and the preview is the rig's: neither is a golden.)
+#[test]
+fn the_workspace_chrome_goldens() {
+    use prism_inspector::testing::Crop;
+    use prism_test::Tolerance;
+    let Some(mut ui) = workspace_rig("ws_golden", Vec2::new(1600.0, 1000.0), 1.0, FILES) else {
+        return;
+    };
+    open_nodes(&mut ui, 3);
+    open_graph(&mut ui, CHAIN_PATH);
+    ui.wait_frames(20);
+    open_workspace(&mut ui);
+    let v = ui
+        .world()
+        .resource::<NodesUi>()
+        .overlay
+        .unwrap()
+        .canvas
+        .viewport;
+    if let Some(mut c) = ui.world_mut().get_mut::<NodeCanvas>(v) {
+        c.cancel_frame_all();
+        c.set_view(0.85, Vec2::new(30.0, 20.0));
+    }
+    select(&mut ui, &["blend"]);
+    ui.wait_frames(40);
+    let tol = Tolerance::MaxDiff { max: 40, mean: 1.0 };
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Crop::Rect(Rect::from_corners(Vec2::new(x0, y0), Vec2::new(x1, y1)))
+    };
+    ui.golden("workspace_blackboard", rect(0.0, 42.0, 260.0, 975.0), tol);
+    ui.golden(
+        "workspace_inspector_node",
+        rect(1085.0, 390.0, 1600.0, 830.0),
+        tol,
+    );
+    ui.golden("workspace_drawer", rect(262.0, 797.0, 1078.0, 975.0), tol);
+}
+
 // ---- the pictures of the docs ------------------------------------------------------------------
 
 /// `docs/ux/img/u7/rig_*.png` (the test rig: the Graphs list, the workspace at 1600 and the narrow
