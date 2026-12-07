@@ -4,7 +4,8 @@
 //!
 //! 1. the Nodes tab lists the `.pgraph`, and opening it shows its properties;
 //! 2. the canvas overlay opens on the graph (a grey sphere);
-//! 3. a right click on empty canvas opens the palette, `color` + `Enter` adds a Color node;
+//! 3. `Tab` over empty canvas opens the palette (a right click opens the context menu, whose first
+//!    entry is "Add node..."), `color` + `Enter` adds a Color node;
 //! 4. its value is set (the node's controls are G6's: a command here);
 //! 5. a wire dragged from its output to empty canvas opens the palette filtered by the type;
 //!    `mul` + `Enter` adds a Mul node connected to it;
@@ -141,10 +142,14 @@ fn click(world: &mut World, pos: Vec2, button: PointerButton, after_drag: bool) 
     });
 }
 
-/// A right click at `pos`.
-fn right_click(world: &mut World, pos: Vec2) {
-    press(world, pos, PointerButton::Secondary);
-    click(world, pos, PointerButton::Secondary, false);
+/// A tap of `Tab` with the pointer at `pos`: opens the palette there.
+fn tab_at(world: &mut World, pos: Vec2) {
+    let v = viewport(world).unwrap();
+    if let Some(mut c) = world.get_mut::<NodeCanvas>(v) {
+        c.pointer = pos;
+    }
+    key(world, KeyCode::Tab, Key::Tab, ButtonState::Pressed);
+    key(world, KeyCode::Tab, Key::Tab, ButtonState::Released);
 }
 
 /// Press at `from`, drag to `to`, release: what the mouse does.
@@ -326,20 +331,20 @@ fn build(s: &mut EditorScript) {
             shot(w, "shader-graph-editor-canvas-open");
         }),
     );
-    // 3. Right click on empty canvas, `color`, Enter.
+    // 3. Tab over empty canvas, `color`, Enter.
     add(
         6,
         Box::new(|w| {
             let c = canvas(w);
             let spot = c.size * Vec2::new(0.12, 0.62);
-            right_click(w, spot);
+            tab_at(w, spot);
         }),
     );
     add(
         16,
         Box::new(|w| {
             let open = w.query::<&Palette>().iter(w).any(|p| p.open);
-            with_script(w, |s, _| s.ok(open, "a right click opens the palette"));
+            with_script(w, |s, _| s.ok(open, "Tab opens the palette"));
             type_in_palette(w, "color");
         }),
     );

@@ -177,9 +177,40 @@ fn save(l: &mut Look, name: &str, crop: Crop) {
 #[test]
 #[ignore = "writes the pictures of the docs"]
 fn pictures() {
-    let Some(mut l) = rig("moss_stone", &asset("materials/moss_stone.pgraph"), false) else {
+    // The graph of the mockup (`node_editor.png`): the texture chain of the G7 pictures.
+    let Some(mut l) = rig(
+        "texture_chain",
+        &asset("materials/graph_preview/texture_chain.pgraph"),
+        false,
+    ) else {
         return;
     };
+    l.canvas().request_frame_all();
+    l.ui.wait_frames(6);
+    let all = Crop::Rect(l.canvas_rect());
+    save(&mut l, "texture_chain", all);
+    l.select(&["blend"]);
+    l.view(0.9, Vec2::new(-130.0, 140.0));
+    let all = Crop::Rect(l.canvas_rect());
+    save(&mut l, "texture_chain_selected", all);
+    // A node close up (zoom 2): the chrome, the ports, the fields, the preview's buttons.
+    let at = {
+        let b = l.canvas().node_box("blend").unwrap().pos;
+        b
+    };
+    l.view(2.0, Vec2::new(300.0, 120.0) - at * 2.0);
+    let all = Crop::Rect(Rect::from_corners(
+        Vec2::new(200.0, 60.0),
+        Vec2::new(800.0, 700.0),
+    ));
+    save(&mut l, "node_close_up", all);
+    l.canvas().request_frame_all();
+    l.ui.wait_frames(6);
+    l.ui.world_mut().write_message(C::OpenGraph {
+        path: "materials/moss_stone.pgraph".into(),
+        graph: Box::new(parse(&asset("materials/moss_stone.pgraph")).unwrap()),
+    });
+    l.ui.wait_frames(6);
     // The whole canvas with a real graph: framed, a node selected, and wires to read.
     l.canvas().request_frame_all();
     l.ui.wait_frames(6);
@@ -235,7 +266,7 @@ fn pictures() {
     let wire = l.canvas().wire_list.first().cloned().expect("a wire");
     let at = l.input(&wire.to.node, &wire.to.port);
     l.ui.move_to(at);
-    l.ui.wait_frames(14);
+    l.ui.wait_frames(45);
     let all = Crop::Rect(l.canvas_rect());
     save(&mut l, "port_tooltip", all);
     // A context menu on a node.

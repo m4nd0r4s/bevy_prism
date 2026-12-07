@@ -981,12 +981,18 @@ pub struct EyeIcon;
 pub struct ChevronIcon;
 
 /// Marks the picture of a node's thumbnail (its `ImageNode` shows the tile).
-#[derive(Component)]
-pub struct ThumbPicture;
+#[derive(Component, Clone, Debug)]
+pub struct ThumbPicture {
+    /// The node it is the picture of.
+    pub node: String,
+}
 
 /// Marks the skeleton that stands for a thumbnail that has not been drawn.
-#[derive(Component)]
-pub struct ThumbSkeleton;
+#[derive(Component, Clone, Debug)]
+pub struct ThumbSkeleton {
+    /// The node it stands in for.
+    pub node: String,
+}
 
 /// What a spawned node box holds that the canvas updates in place (hover and the ports lit while
 /// a wire is dragged).
@@ -1042,20 +1048,22 @@ pub(super) fn spawn_node(
         root.insert(selected_look(theme));
     }
     let root = root.id();
-    // The title bar.
-    let header = commands
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(geom::HEADER_H - BORDER * 2.0),
-                border_radius: BorderRadius::top(Val::Px(5.0)),
-                ..abs(0.0, 0.0)
-            },
-            BackgroundColor(header_fill(theme, &info.category.token)),
-            Pickable::IGNORE,
-            ChildOf(root),
-        ))
-        .id();
+    // The title bar is a gradient with a hard stop on the box itself (no entity of its own): the
+    // category color over the body for the first 28 px.
+    let fill = header_fill(theme, &info.category.token);
+    commands
+        .entity(root)
+        .insert(BackgroundGradient::from(LinearGradient {
+            angle: LinearGradient::TO_BOTTOM,
+            stops: vec![
+                ColorStop::px(fill, 0.0),
+                ColorStop::px(fill, geom::HEADER_H - BORDER),
+                ColorStop::px(Color::NONE, geom::HEADER_H - BORDER),
+                ColorStop::px(Color::NONE, geom::HEADER_H),
+            ],
+            color_space: InterpolationColorSpace::Srgba,
+        }));
+    let header = root;
     // The category icon (the category color, lightened) and the title.
     commands.spawn((
         theme.fonts.icon_text(
@@ -1268,7 +1276,16 @@ pub(super) fn spawn_node(
     // The fields: live controls on a hot node, a text on a rounded field otherwise.
     spawn_fields(commands, theme, root, b, info, hot);
     if let Some(t) = b.thumb {
-        spawn_thumb(commands, theme, root, t, &info.preview, hot, atlas);
+        spawn_thumb(
+            commands,
+            theme,
+            root,
+            &info.id,
+            t,
+            &info.preview,
+            hot,
+            atlas,
+        );
     }
     Spawned { root }
 }
@@ -1527,10 +1544,12 @@ fn skeleton_gradient(theme: &PrismTheme, side: Vec2) -> BackgroundGradient {
 /// The preview slot under the ports: the tile, a hatched skeleton while it is not drawn, or the
 /// reason there is none (a gray tile with an icon: the reason is in the tooltip). On a hot node the
 /// size and shape buttons sit on the picture's corner.
+#[allow(clippy::too_many_arguments)]
 fn spawn_thumb(
     commands: &mut Commands,
     theme: &PrismTheme,
     root: Entity,
+    node: &str,
     t: Rect,
     info: &PreviewInfo,
     hot: bool,
@@ -1552,7 +1571,9 @@ fn spawn_thumb(
             // is a skeleton, not a black square.
             if let Some(image) = atlas {
                 commands.spawn((
-                    ThumbPicture,
+                    ThumbPicture {
+                        node: node.to_string(),
+                    },
                     ImageNode {
                         image: image.clone(),
                         rect: Some(Rect::new(
@@ -1571,7 +1592,9 @@ fn spawn_thumb(
                 ));
             } else {
                 commands.spawn((
-                    ThumbSkeleton,
+                    ThumbSkeleton {
+                        node: node.to_string(),
+                    },
                     frame,
                     BackgroundColor(theme.color(&token::SURFACE_HIGH)),
                     skeleton_gradient(theme, size),
@@ -1584,7 +1607,9 @@ fn spawn_thumb(
         }
         PreviewInfo::Pending { .. } => {
             commands.spawn((
-                ThumbSkeleton,
+                ThumbSkeleton {
+                    node: node.to_string(),
+                },
                 frame,
                 BackgroundColor(theme.color(&token::SURFACE_HIGH)),
                 skeleton_gradient(theme, size),

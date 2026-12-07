@@ -33,8 +33,10 @@ pub(crate) struct SyncState {
     /// `(path, revision, library generation, index generation, previews generation)` the layout
     /// was built for.
     built: Option<(String, u64, u64, u64, u64)>,
-    /// What each node shows, by id (the nodes the view reaches are spawned from it).
-    infos: HashMap<String, NodeInfo>,
+    /// What each node shows, by id (the nodes the view reaches are spawned from it), with the
+    /// hash of it and of its fields' values (worked out once, when the layout is rebuilt: the
+    /// view moving must not format a `Debug` per node per frame).
+    infos: HashMap<String, InfoEntry>,
     /// Grows when the infos are rebuilt (the minimap's buffer follows it).
     pub(crate) infos_gen: u64,
     /// The invisible node over what the pointer is on, with its tooltip (`hover.rs`).
@@ -67,6 +69,14 @@ pub(crate) struct SyncState {
     pub(crate) frame_nodes: Option<Vec<String>>,
     /// How many animated wires were visible at the last wire pass (for tests and the bench).
     pub(crate) flowing: usize,
+}
+
+struct InfoEntry {
+    info: NodeInfo,
+    /// Everything but the values of the fields.
+    sig: u64,
+    /// The values of the fields (a node whose controls are not live shows them as text).
+    values: u64,
 }
 
 struct NodeEntry {
@@ -238,22 +248,22 @@ fn spawn_comment(
 impl SyncState {
     /// The category color token of a node, for the minimap.
     pub(crate) fn category_of(&self, id: &str) -> Option<&bevy::feathers::theme::ThemeToken> {
-        self.infos.get(id).map(|i| &i.category.token)
+        self.infos.get(id).map(|i| &i.info.category.token)
     }
 
     /// The title a node shows.
     pub(crate) fn title_of(&self, id: &str) -> Option<String> {
-        self.infos.get(id).map(|i| i.title.clone())
+        self.infos.get(id).map(|i| i.info.title.clone())
     }
 
     /// The name of a node's category.
     pub(crate) fn category_name(&self, id: &str) -> Option<String> {
-        self.infos.get(id).map(|i| i.category.name.clone())
+        self.infos.get(id).map(|i| i.info.category.name.clone())
     }
 
     /// The library's description of a node's function.
     pub(crate) fn description(&self, id: &str) -> Option<String> {
-        self.infos.get(id).and_then(|i| i.description.clone())
+        self.infos.get(id).and_then(|i| i.info.description.clone())
     }
 
     /// How many nodes are spawned (the bench and the tests count them).
@@ -550,7 +560,11 @@ pub(crate) fn sync_canvas(
             let mut boxes = Vec::with_capacity(described.len());
             c.sync.infos.clear();
             for (b, info) in described {
-                c.sync.infos.insert(b.id.clone(), info);
+                let sig = hash_of(&format!("{info:?}{}", b.size.y));
+                let values = hash_of(&format!("{:?}", info.pill.0));
+                c.sync
+                    .infos
+                    .insert(b.id.clone(), InfoEntry { info, sig, values });
                 boxes.push(b);
             }
             c.boxes = boxes;
@@ -563,7 +577,7 @@ pub(crate) fn sync_canvas(
         // only their position did; the others do not exist (§7.1, the author's budget).
         let hot = hot_set(&c, session);
         let vis = geom::visible(c.size, c.zoom, c.offset);
-        let grow = vis.size() * 0.2;
+        let grow = vis.size() * 0.1;
         let reach = Rect::from_corners(vis.min - grow, vis.max + grow);
         let atlas_gen = previews.as_ref().map_or(0, |p| p.generation);
         let hover_node = c.hover.node().map(str::to_string);
@@ -585,9 +599,10 @@ pub(crate) fn sync_canvas(
             let mut seen: HashSet<&str> = HashSet::new();
             let atlas = previews.as_ref().and_then(|p| p.image());
             for b in boxes.iter() {
-                let Some(info) = sync.infos.get(&b.id) else {
+                let Some(entry) = sync.infos.get(&b.id) else {
                     continue;
                 };
+                let info = &entry.info;
                 if b.rect(collapsed).intersect(reach).is_empty() {
                     continue;
                 }
@@ -600,12 +615,12 @@ pub(crate) fn sync_canvas(
                 let hovered = hover_node.as_deref() == Some(b.id.as_str());
                 // A hot node's controls are live and keep their own values; the others show them
                 // as text, so a value that changed is a new box.
-                let values = if is_hot {
-                    String::new()
-                } else {
-                    format!("{:?}", info.pill.0)
-                };
-                let sig = hash_of(&format!("{info:?}{}{collapsed}{is_hot}{values}", b.size.y));
+                let sig = hash_of(&(
+                    entry.sig,
+                    collapsed,
+                    is_hot,
+                    if is_hot { 0 } else { entry.values },
+                ));
                 match sync.nodes.get_mut(&b.id) {
                     Some(e) if e.sig == sig => {
                         if e.pos != b.pos
@@ -888,7 +903,7 @@ pub(crate) fn report_previews(
     canvases: Query<&NodeCanvas>,
     editor: Res<GraphEditor>,
     mut sent_active: Local<Option<bool>>,
-    mut sent_view: Local<Option<(String, Vec<String>)>>,
+    mut sent_view: Local<Option<(String, u64)>>,
     mut out: MessageWriter<PreviewCommand>,
 ) {
     let Some(c) = canvases.iter().next() else {
@@ -906,7 +921,7 @@ pub(crate) fn report_previews(
     if c.size.x < 1.0 || c.size.y < 1.0 || c.path.as_deref() != Some(session.path.as_str()) {
         return;
     }
-    let mut nodes: Vec<String> = Vec::new();
+    let mut ids: Vec<&str> = Vec::new();
     if !c.collapsed() {
         let view = geom::visible(c.size, c.zoom, c.offset);
         let grow = view.size() * 0.25;
@@ -929,15 +944,19 @@ pub(crate) fn report_previews(
                 .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
                 .then(a.2.cmp(b.2))
         });
-        nodes = seen.into_iter().map(|s| s.2.to_string()).collect();
+        ids = seen.into_iter().map(|s| s.2).collect();
     }
-    let now = (session.path.clone(), nodes);
-    if sent_view.as_ref() != Some(&now) {
+    // The list is compared as a hash, and only built (as strings) when it changed.
+    let key = hash_of(&ids);
+    if sent_view
+        .as_ref()
+        .is_none_or(|(p, k)| *p != session.path || *k != key)
+    {
         out.write(PreviewCommand::SetView {
-            path: now.0.clone(),
-            nodes: now.1.clone(),
+            path: session.path.clone(),
+            nodes: ids.iter().map(|s| s.to_string()).collect(),
         });
-        *sent_view = Some(now);
+        *sent_view = Some((session.path.clone(), key));
     }
 }
 

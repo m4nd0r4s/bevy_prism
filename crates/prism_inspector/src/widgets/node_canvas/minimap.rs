@@ -126,6 +126,9 @@ pub(crate) struct MinimapSync {
     /// The viewport rectangle last written.
     view_drawn: Option<Vec4>,
     shown: Option<bool>,
+    /// The rectangle of the whole graph and the `infos_gen` it was worked out for (a pass over
+    /// every box is not done on every frame).
+    bounds: Option<(u64, Option<Rect>)>,
     /// How many rectangles the buffer holds (for the bench and the tests).
     pub(crate) rects: usize,
     /// How many times the buffer was written (a pan never writes it).
@@ -311,7 +314,14 @@ pub(crate) fn sync_minimap(
             c.minimap.shown = false;
             continue;
         }
-        let bounds = geom::bounds_of(c.boxes.iter(), false);
+        let bounds = match c.sync.minimap.bounds {
+            Some((g, b)) if g == c.sync.infos_gen => b,
+            _ => {
+                let b = geom::bounds_of(c.boxes.iter(), false);
+                c.sync.minimap.bounds = Some((c.sync.infos_gen, b));
+                b
+            }
+        };
         let view = geom::visible(c.size, c.zoom, c.offset);
         let want = match (c.minimap.mode, bounds) {
             (_, None) | (MinimapMode::Never, _) => false,

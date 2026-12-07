@@ -11,7 +11,7 @@
 //!   BEVY_ASSET_ROOT=crates/bevy_prism PRISM_GRAPH_BENCH=1 PRISM_INSPECTOR=Nodes \
 //!     cargo run --release -p bevy_prism --example graph_editor --features inspector
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -122,12 +122,46 @@ pub fn synthetic(n: usize) -> Graph {
     g
 }
 
+/// What each row measured: label to (main-world ms: average, median, tenth percentile).
+type Table = BTreeMap<String, (f32, f32, f32)>;
+
+/// How many times a wire's material changed (the flow must change none).
+#[derive(Resource, Default)]
+struct WireEvents(u64);
+
+fn count_wire_events(
+    mut reader: MessageReader<AssetEvent<bevy_prism::inspector::widgets::WireMaterial>>,
+    events: Option<ResMut<WireEvents>>,
+) {
+    let n = reader.read().filter(|e| matches!(e, AssetEvent::Modified { .. })).count() as u64;
+    if let Some(mut e) = events {
+        e.0 += n;
+    }
+}
+
+/// 150 `Mul` nodes that read a `Time` node: 150 animated wires.
+fn flow_graph(n: usize) -> Graph {
+    let mut g = Graph::new("flow", Kind::Surface);
+    g.nodes.push(Node::new("t", Op::Time).at(0.0, 0.0));
+    for i in 0..n {
+        g.nodes.push(
+            Node::new(&format!("m{i}"), Op::Mul)
+                .at(300.0 + (i % 10) as f32 * 8.0, (i / 10) as f32 * 40.0)
+                .with("a", Wire::from("t"))
+                .with("b", Wire::Const(Lit::F32(2.0))),
+        );
+    }
+    g
+}
+
 #[derive(Resource, Default)]
 pub struct Bench {
+    table: Table,
     steps: VecDeque<Step>,
     wait: u32,
     rows: Option<Rows>,
     anim: Option<Anim>,
+    each: Option<Each>,
     frame: u32,
     dt_ms: f32,
     main_ms: f32,
@@ -138,10 +172,18 @@ pub struct Bench {
 type Rows = (String, u32, Vec<(f32, f32, f32)>);
 /// An animated row: the label, zoom (or pan), the frame it is at, its length, the samples.
 type Anim = (String, bool, u32, u32, Vec<(f32, f32, f32)>);
+/// A row with a function run before each frame: the label, the frames, the frame it is at, the
+/// function and the samples.
+type Each = (String, u32, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>, Vec<(f32, f32, f32)>);
 
 enum Step {
     Wait(u32),
     Do(Box<dyn Fn(&mut World) + Send + Sync>),
+    /// Runs the function before every one of `n` measured frames (a row that does something each
+    /// frame: a guide drawn, a view moved).
+    Each(String, u32, Box<dyn Fn(&mut World, u32) + Send + Sync>),
+    /// Asserts against the rows measured so far.
+    Check(Box<dyn Fn(&mut World, &Table) + Send + Sync>),
     Measure(String, u32),
     Animate(String, bool, u32),
     Exit,
@@ -157,7 +199,7 @@ pub fn install(app: &mut App) {
         b.first = Some(Instant::now());
         b.dt_ms = t.delta_secs() * 1000.0;
     })
-    .add_systems(Update, run)
+    .add_systems(Update, (run, count_wire_events))
     .add_systems(Last, |mut b: ResMut<Bench>| {
         if let Some(f) = b.first {
             b.main_ms = f.elapsed().as_secs_f32() * 1000.0;
@@ -165,7 +207,7 @@ pub fn install(app: &mut App) {
     });
 }
 
-fn stats(label: &str, v: &[(f32, f32, f32)]) {
+fn stats(label: &str, v: &[(f32, f32, f32)]) -> (f32, f32, f32) {
     let mut dt: Vec<f32> = v.iter().map(|x| x.0).collect();
     let mut main: Vec<f32> = v.iter().map(|x| x.1).collect();
     dt.sort_by(f32::total_cmp);
@@ -182,9 +224,59 @@ fn stats(label: &str, v: &[(f32, f32, f32)]) {
         avg(&main),
         pick(&main, 0.95),
     );
+    (avg(&main), pick(&main, 0.5), pick(&main, 0.1))
+}
+
+/// A budget of `docs/ux-overhaul-proposal.md` §7.1 (prism-az1.23): the main-world milliseconds of
+/// the row `row` are at most `max` more than those of `base`. The statistic is the **tenth
+/// percentile** of the frames, not the mean: on a machine that other processes share, the slow
+/// frames are the machine's (a median moved by 0.4 ms between runs of the same program), and the
+/// quickest tenth is what the program itself costs.
+fn budget(t: &Table, row: &str, base: &str, max: f32, what: &str) {
+    let (Some(r), Some(b)) = (t.get(row), t.get(base)) else {
+        panic!("BUDGET: no row `{row}` or `{base}`");
+    };
+    let delta = r.2 - b.2;
+    println!(
+        "BUDGET {what}: {delta:+.2} ms (p10 {:.2} over {:.2}; median {:+.2}), at most {max:+.2}",
+        r.2,
+        b.2,
+        r.1 - b.1
+    );
+    assert!(delta <= max, "BUDGET FAILED: {what}: {delta:+.2} ms over {base}, budget {max:+.2} ms");
+}
+
+/// The entities under the canvas node and how many of them are boxes of nodes: the number the
+/// author's budget is about (at most 30 entities per node, prism-az1.23).
+fn canvas_counts(world: &mut World, label: &str) -> Option<(usize, usize, usize)> {
+    let viewport = world.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport)?;
+    let (canvas, spawned) = {
+        let c = world.get::<NodeCanvas>(viewport)?;
+        (c.canvas, c.spawned_nodes())
+    };
+    let total =
+        world.query::<&bevy_prism::inspector::widgets::node_canvas::NodeView>().iter(world).count();
+    let n = subtree(world, canvas) - 1;
+    let graph_nodes = world.resource::<GraphEditor>().current().map_or(0, |s| s.graph.nodes.len());
+    let (per, per_spawned) =
+        (n as f32 / graph_nodes.max(1) as f32, n as f32 / spawned.max(1) as f32);
+    println!(
+        "RESULT {label}: canvas entities {n} for {graph_nodes} nodes ({per:.1} per node, {per_spawned:.1} per spawned node of {spawned}; {total} node boxes)"
+    );
+    if ui_enabled() {
+        // The author's budget (prism-az1.23): at most 30 entities per node, whichever way it is
+        // counted (over all the nodes of the graph, or over the boxes that exist).
+        assert!(per <= 30.0, "BUDGET FAILED: {per:.1} entities per node in `{label}`");
+        assert!(
+            per_spawned <= 30.0 || label.contains("collapsed"),
+            "BUDGET FAILED: {per_spawned:.1} entities per spawned node in `{label}`"
+        );
+    }
+    Some((n, graph_nodes, spawned))
 }
 
 fn counts(world: &mut World, label: &str) {
+    canvas_counts(world, label);
     let total = world.query::<Entity>().iter(world).count();
     let nodes = world.query::<&ComputedNode>().iter(world).count();
     let boxes =
@@ -209,8 +301,45 @@ fn view(world: &mut World, f: impl FnOnce(&mut NodeCanvas)) {
     }
 }
 
+/// `PRISM_BENCH_HOLD=<zoom>`: open the 200-node graph and hold the canvas idle at that zoom for
+/// 1,500 frames, so that a profiler (`samply record`) sees nothing else.
+fn hold_program(zoom: f32) -> VecDeque<Step> {
+    use Step::*;
+    let mut s = VecDeque::new();
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(InspectorUiCommand::Show(Panel::Nodes));
+        w.resource_mut::<Bench>().frame = 0;
+    })));
+    s.push_back(Wait(60));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesPanelCommand::OpenGraph {
+            path: "materials/bench.pgraph".into(),
+            graph: Box::new(synthetic(200)),
+        });
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesUiCommand::ToggleMaximize);
+        w.write_message(NodesUiCommand::OpenCanvas);
+    })));
+    s.push_back(Wait(20));
+    s.push_back(Do(Box::new(move |w| {
+        view(w, |c| {
+            let size = c.size;
+            c.set_view(zoom, size * 0.5 - Vec2::new(1200.0, 1200.0) * zoom);
+        })
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Measure(format!("held idle at zoom {zoom}"), 1500));
+    s.push_back(Exit);
+    s
+}
+
 fn program() -> VecDeque<Step> {
     use Step::*;
+    if let Some(z) = std::env::var("PRISM_BENCH_HOLD").ok().and_then(|v| v.parse::<f32>().ok()) {
+        return hold_program(z);
+    }
     let mut s = VecDeque::new();
     s.push_back(Do(Box::new(|w| {
         w.write_message(InspectorUiCommand::Show(Panel::Nodes));
@@ -257,10 +386,177 @@ fn program() -> VecDeque<Step> {
         s.push_back(Do(Box::new(move |w| counts(w, &format!("canvas open, {name}")))));
         s.push_back(Measure(format!("canvas idle, {name}"), 240));
     }
+    // The author's budget for the canvas at 200 nodes (prism-az1.23): idle at most +0.5 ms over
+    // the graph open with the canvas closed, at the three views.
+    s.push_back(Check(Box::new(|_, t| {
+        let base = "graph open, canvas closed";
+        budget(t, "canvas idle, whole graph in view (fit zoom)", base, 0.5, "canvas idle, fit");
+        budget(t, "canvas idle, zoom 0.5", base, 0.5, "canvas idle, zoom 0.5");
+        budget(t, "canvas idle, zoom 1.0", base, 0.5, "canvas idle, zoom 1.0");
+    })));
+    // The minimap (at most 0.1 ms, three entities, one draw), shown at zoom 1.0.
+    s.push_back(Do(Box::new(|w| {
+        view(w, |c| {
+            c.minimap.mode = bevy_prism::inspector::widgets::node_canvas::MinimapMode::Always
+        });
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Do(Box::new(|w| {
+        let n = {
+            let mut q = w.query::<(Entity, &Name)>();
+            let panel = q
+                .iter(w)
+                .find(|(_, n)| n.as_str() == "prism_inspector: minimap")
+                .map(|(e, _)| e)
+                .expect("the minimap exists");
+            subtree(w, panel)
+        };
+        let rects = {
+            let v = w.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport).unwrap();
+            w.get::<NodeCanvas>(v).map_or(0, NodeCanvas::minimap_rects)
+        };
+        println!("RESULT minimap: {n} entities, {rects} rectangles in one buffer, one draw");
+        assert_eq!(n, 3, "BUDGET FAILED: the minimap is {n} entities, not 3");
+    })));
+    s.push_back(Measure("canvas idle, zoom 1.0, minimap shown".into(), 240));
+    s.push_back(Check(Box::new(|_, t| {
+        budget(t, "canvas idle, zoom 1.0, minimap shown", "canvas idle, zoom 1.0", 0.1, "minimap");
+    })));
+    s.push_back(Do(Box::new(|w| {
+        view(w, |c| {
+            c.minimap.mode = bevy_prism::inspector::widgets::node_canvas::MinimapMode::Never
+        });
+    })));
+    // Smart guides: at most six pooled lines; a frame that draws six (the pool rewritten every
+    // frame) and the geometry of one drag step over the visible nodes.
+    s.push_back(Do(Box::new(|w| {
+        use bevy_prism::inspector::widgets::node_canvas::geom;
+        let rects: Vec<Rect> = {
+            let v = w.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport).unwrap();
+            let c = w.get::<NodeCanvas>(v).unwrap();
+            c.boxes.iter().map(|b| b.rect(false)).collect()
+        };
+        let moving = Rect::from_corners(Vec2::new(1203.0, 1203.0), Vec2::new(1403.0, 1360.0));
+        let t = std::time::Instant::now();
+        let mut n = 0;
+        for _ in 0..1000 {
+            n += geom::smart_guides(moving, rects.iter().copied(), 6.0).1.len();
+        }
+        let us = t.elapsed().as_secs_f64() * 1e6 / 1000.0;
+        println!(
+            "RESULT smart guides: {us:.1} us per drag step over {} nodes ({n} lines)",
+            rects.len()
+        );
+        assert!(us < 100.0, "BUDGET FAILED: the guides take {us:.1} us per step, at most 100");
+    })));
+    s.push_back(Measure("guides: none (idle)".into(), 240));
+    s.push_back(Each(
+        "guides: six lines rewritten every frame".into(),
+        240,
+        Box::new(|w, i| {
+            use bevy_prism::inspector::widgets::node_canvas::geom::Guide;
+            view(w, |c| {
+                let k = (i % 7) as f32;
+                c.guides = (0..6)
+                    .map(|n| Guide {
+                        vertical: n % 2 == 0,
+                        at: 1200.0 + 30.0 * n as f32 + k,
+                        from: 1100.0,
+                        to: 1500.0,
+                    })
+                    .collect();
+            });
+        }),
+    ));
+    s.push_back(Do(Box::new(|w| view(w, |c| c.guides.clear()))));
+    s.push_back(Check(Box::new(|_, t| {
+        budget(
+            t,
+            "guides: six lines rewritten every frame",
+            "guides: none (idle)",
+            0.1,
+            "smart guides",
+        );
+    })));
+    // Panning at zoom 1.0 brings nodes in and takes them out: the churn is the cost.
+    s.push_back(Each(
+        "panning every frame (zoom 1.0)".into(),
+        240,
+        Box::new(|w, i| {
+            view(w, |c| {
+                let t = i as f32 / 240.0;
+                c.offset += Vec2::new(-9.0, (t * 20.0).sin() * 3.0);
+            });
+        }),
+    ));
     s.push_back(Do(Box::new(|w| view(w, NodeCanvas::request_frame_all))));
     s.push_back(Wait(30));
     s.push_back(Animate("panning every frame (fit zoom)".into(), false, 240));
     s.push_back(Animate("zooming every frame (0.3 to 2)".into(), true, 240));
+    s.push_back(Check(Box::new(|_, t| {
+        budget(
+            t,
+            "panning every frame (fit zoom)",
+            "canvas idle, whole graph in view (fit zoom)",
+            0.4,
+            "panning, fit",
+        );
+        budget(
+            t,
+            "panning every frame (zoom 1.0)",
+            "canvas idle, zoom 1.0",
+            0.4,
+            "panning, zoom 1.0",
+        );
+    })));
+    // Wire flow: 150 wires downstream of a Time node, at most 120 of them animated: **0 CPU** (the
+    // dashes move with the shader's time; nothing is rewritten) against the same wires drawn
+    // dashed and still.
+    s.push_back(Do(Box::new(|w| {
+        w.write_message(NodesPanelCommand::OpenGraph {
+            path: "materials/flow.pgraph".into(),
+            graph: Box::new(flow_graph(150)),
+        });
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Do(Box::new(|w| {
+        view(w, |c| {
+            let size = c.size;
+            c.set_view(0.45, size * 0.5 - Vec2::new(400.0, 300.0) * 0.45);
+        });
+        w.insert_resource(WireEvents::default());
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Do(Box::new(|w| {
+        let flowing = {
+            let v = w.resource::<NodesUi>().overlay.map(|o| o.canvas.viewport).unwrap();
+            w.get::<NodeCanvas>(v).map_or(0, NodeCanvas::flowing_wires)
+        };
+        println!("RESULT wire flow: {flowing} wires flow");
+        assert_eq!(flowing, 120, "BUDGET FAILED: {flowing} animated wires, the cap is 120");
+        w.resource_mut::<WireEvents>().0 = 0;
+    })));
+    s.push_back(Measure("wire flow: 120 animated wires".into(), 240));
+    s.push_back(Do(Box::new(|w| {
+        let n = w.resource::<WireEvents>().0;
+        println!("RESULT wire flow: {n} material changes during 240 frames");
+        assert_eq!(n, 0, "BUDGET FAILED: the flow rewrote a wire material {n} times");
+        w.resource_mut::<bevy_prism::inspector::theme::UiPrefs>().reduce_motion = true;
+    })));
+    s.push_back(Wait(30));
+    s.push_back(Measure("wire flow: the same wires dashed and still".into(), 240));
+    s.push_back(Check(Box::new(|_, t| {
+        budget(
+            t,
+            "wire flow: 120 animated wires",
+            "wire flow: the same wires dashed and still",
+            0.05,
+            "wire flow (0 CPU)",
+        );
+    })));
+    s.push_back(Do(Box::new(|w| {
+        w.resource_mut::<bevy_prism::inspector::theme::UiPrefs>().reduce_motion = false;
+    })));
     s.push_back(Do(Box::new(|w| {
         w.write_message(NodesUiCommand::CloseCanvas);
     })));
@@ -425,7 +721,12 @@ fn preview_program() -> VecDeque<Step> {
 fn run(world: &mut World) {
     let mut b = std::mem::take(&mut *world.resource_mut::<Bench>());
     let metrics = (b.dt_ms, b.main_ms, 0.0);
-    if b.steps.is_empty() && b.frame == 0 && b.rows.is_none() && b.anim.is_none() {
+    if b.steps.is_empty()
+        && b.frame == 0
+        && b.rows.is_none()
+        && b.anim.is_none()
+        && b.each.is_none()
+    {
         b.steps = if preview_enabled() { preview_program() } else { program() };
         b.frame = 1;
     }
@@ -439,7 +740,8 @@ fn run(world: &mut World) {
             v.push(metrics);
             *left -= 1;
             if *left == 0 {
-                stats(label, v);
+                let r = stats(label, v);
+                b.table.insert(label.clone(), r);
                 b.rows = None;
             }
             break 'f;
@@ -467,14 +769,28 @@ fn run(world: &mut World) {
             });
             *i += 1;
             if *i == *total {
-                stats(label, v);
+                let r = stats(label, v);
+                b.table.insert(label.clone(), r);
                 b.anim = None;
+            }
+            break 'f;
+        }
+        if let Some((label, total, i, f, v)) = b.each.as_mut() {
+            v.push(metrics);
+            f(world, *i);
+            *i += 1;
+            if *i == *total {
+                let r = stats(label, v);
+                b.table.insert(label.clone(), r);
+                b.each = None;
             }
             break 'f;
         }
         match b.steps.pop_front() {
             Some(Step::Wait(n)) => b.wait = n,
+            Some(Step::Each(l, n, f)) => b.each = Some((l, n, 0, f, Vec::new())),
             Some(Step::Do(f)) => f(world),
+            Some(Step::Check(f)) => f(world, &b.table),
             Some(Step::Measure(l, n)) => b.rows = Some((l, n, Vec::new())),
             Some(Step::Animate(l, z, n)) => b.anim = Some((l, z, 0, n, Vec::new())),
             Some(Step::Exit) => exit = true,

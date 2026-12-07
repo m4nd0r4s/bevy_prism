@@ -470,6 +470,27 @@ pub struct GraphPreviews {
     own: HashMap<String, Handle<DynamicSurfaceMaterial>>,
     /// The nodes the previous tags were given to (a tag stays with its node while panning).
     last_assigned: Vec<String>,
+    /// The open graph as the previews saw it last: cloned when its revision changes, not on every
+    /// frame (a 200-node graph is a lot of strings to clone 60 times a second).
+    open_cache: Option<Arc<Open>>,
+    /// What `bump_if_changed` last hashed: when none of it moved, nothing is formatted.
+    quick_key: Option<(u64, u64, u32, bool, ThumbStatus)>,
+    /// Grows whenever the atlas's tiles are replaced (a different set, or none).
+    tiles_rev: u64,
+    /// What the tiles were last worked out for: when it is the same the work is skipped.
+    tiles_key: Option<u64>,
+    /// Grows when a canvas reports another set of nodes in view.
+    view_gen: u64,
+    /// The tiles the atlas camera has drawn with a ready pipeline: a box shows a tile only when it
+    /// is in here, and a skeleton until then (a tile that was only placed holds the atlas's clear
+    /// color, a black square: prism-c9z.82's class of bug, guarded in the box and not only in the
+    /// camera).
+    drawn: BTreeSet<(String, u32)>,
+    /// Grows whenever `drawn` changes.
+    drawn_rev: u64,
+    /// The nodes that want a tile, with the key they were worked out for (one pass over the
+    /// nodes in view is 200 lookups in the graph; it is done again only when the key moves).
+    wanted_cache: Mutex<Option<(u64, Arc<Vec<String>>)>>,
 }
 
 impl Default for GraphPreviews {
@@ -505,6 +526,14 @@ impl Default for GraphPreviews {
             sphere_error: None,
             own: HashMap::new(),
             last_assigned: Vec::new(),
+            open_cache: None,
+            quick_key: None,
+            tiles_rev: 0,
+            tiles_key: None,
+            view_gen: 0,
+            drawn: BTreeSet::new(),
+            drawn_rev: 0,
+            wanted_cache: Mutex::new(None),
         }
     }
 }
@@ -715,11 +744,13 @@ impl GraphPreviews {
         match c.previews.iter().find(|p| p.node == node.id) {
             Some(p) => match &p.state {
                 PreviewState::Ready { .. } => {
+                    // Placed is not drawn: until the atlas camera has drawn the tile with a
+                    // ready pipeline it holds the clear color, and the box shows a skeleton.
                     let drawn = self.scene.as_ref().is_some_and(|s| {
                         s.tiles
                             .iter()
                             .any(|(_, n, t, _)| *n == node.id && *t == p.tag)
-                    });
+                    }) && self.drawn.contains(&(node.id.clone(), p.tag));
                     if drawn {
                         NodeSlot::Tile {
                             rect: self.tile_rect(p.tag),
@@ -800,14 +831,28 @@ impl GraphPreviews {
 
     fn bump_if_changed(&mut self) {
         use std::hash::{Hash, Hasher};
+        // Nothing here changes but through a compile, a new set of tiles, the status, the tile
+        // size or the switch: when none of them moved there is nothing to format and hash.
+        let quick = (
+            self.stats.compiles,
+            self.tiles_rev + self.drawn_rev,
+            self.tile_px,
+            self.enabled,
+            self.status.clone(),
+        );
+        if self.quick_key.as_ref() == Some(&quick) {
+            return;
+        }
+        self.quick_key = Some(quick);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         format!(
-            "{:?}{:?}{:?}{}{}",
+            "{:?}{:?}{:?}{}{}{:?}",
             self.status,
             self.tiles(),
             self.previews(),
             self.tile_px,
-            self.enabled
+            self.enabled,
+            self.drawn
         )
         .hash(&mut h);
         let key = h.finish();
@@ -868,7 +913,10 @@ impl GraphPreviews {
             PreviewCommand::SetNodeShape { path, node, shape } => {
                 self.state(&path).opts.entry(node).or_default().shape = Some(shape);
             }
-            PreviewCommand::SetView { path, nodes } => self.state(&path).in_view = nodes,
+            PreviewCommand::SetView { path, nodes } => {
+                self.view_gen += 1;
+                self.state(&path).in_view = nodes;
+            }
             PreviewCommand::SetLight { azimuth, elevation } => {
                 self.light = Vec2::new(azimuth, elevation);
             }
@@ -969,6 +1017,12 @@ fn teardown(world: &mut World, p: &mut GraphPreviews) {
         }
     }
     p.stats.tiles = 0;
+    p.tiles_rev += 1;
+    p.tiles_key = None;
+    if !p.drawn.is_empty() {
+        p.drawn.clear();
+        p.drawn_rev += 1;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,13 +1159,22 @@ struct Open {
     graph: prism_nodes::Graph,
 }
 
-fn session_info(editor: &GraphEditor) -> Option<Open> {
+/// The open graph, from the cache while its revision is the one that was cloned.
+fn session_info(editor: &GraphEditor, cache: &mut Option<Arc<Open>>) -> Option<Arc<Open>> {
     let s = editor.current()?;
-    Some(Open {
+    if let Some(o) = cache
+        && o.path == s.path
+        && o.revision == s.revision
+    {
+        return Some(o.clone());
+    }
+    let open = Arc::new(Open {
         path: s.path.clone(),
         revision: s.revision,
         graph: s.graph.clone(),
-    })
+    });
+    *cache = Some(open.clone());
+    Some(open)
 }
 
 /// Why a graph has no thumbnails, if it has none.
@@ -1140,7 +1203,44 @@ fn unsupported(graph: &prism_nodes::Graph) -> Option<String> {
 }
 
 /// The nodes that may have a tile, in priority order: in view, with their eye open, at most `cap`.
-fn wanted(p: &GraphPreviews, open: &Open) -> Vec<String> {
+/// What the tiles and the wanted list depend on: when it is the same as the frame before, so is
+/// the answer.
+fn state_key(p: &GraphPreviews, open: &Open) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        open.path.as_str(),
+        open.revision,
+        p.generation,
+        p.view_gen,
+        p.cap,
+        p.stats.compiles,
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+fn wanted(p: &GraphPreviews, open: &Open) -> Arc<Vec<String>> {
+    let key = state_key(p, open);
+    {
+        let cache = p
+            .wanted_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((k, v)) = cache.as_ref()
+            && *k == key
+        {
+            return v.clone();
+        }
+    }
+    let v = Arc::new(compute_wanted(p, open));
+    *p.wanted_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, v.clone()));
+    v
+}
+
+fn compute_wanted(p: &GraphPreviews, open: &Open) -> Vec<String> {
     let Some(g) = p.graphs.get(&open.path) else {
         return Vec::new();
     };
@@ -1217,8 +1317,8 @@ fn thumbnails(world: &mut World, p: &mut GraphPreviews, open: &Open, env: &EditE
         .unwrap_or_default();
     let missing = want.iter().any(|id| !known.contains(id));
     if missing {
-        if p.seen_ids.as_ref().map(|s| &s.0) != Some(&want) {
-            p.seen_ids = Some((want.clone(), now));
+        if p.seen_ids.as_ref().map(|s| &s.0) != Some(&*want) {
+            p.seen_ids = Some((want.to_vec(), now));
         }
     } else {
         p.seen_ids = None;
@@ -1325,6 +1425,47 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open, now: f32)
     if p.scene.is_none() {
         p.scene = Some(spawn_scene(world));
     }
+    let key = state_key(p, open);
+    if p.tiles_key != Some(key) {
+        p.tiles_key = Some(key);
+        place_tiles(world, p, open, &handle, now);
+    }
+    let camera = p.scene.as_ref().expect("scene").camera;
+    // The camera: on after a change until the tiles are drawn with a ready pipeline, then for a few
+    // frames more, then left alone.
+    let tiles: Vec<Entity> = p
+        .scene
+        .as_ref()
+        .expect("scene")
+        .tiles
+        .iter()
+        .map(|t| t.0)
+        .collect();
+    let any_tiles = !tiles.is_empty();
+    p.probe.watch(camera, tiles);
+    let on = any_tiles && (p.drawing.is_some() || p.continuous);
+    if let Some(mut c) = world.get_mut::<Camera>(camera)
+        && c.is_active != on
+    {
+        c.is_active = on;
+    }
+    if !any_tiles {
+        p.drawing = None;
+    } else if on {
+        p.stats.draws += 1;
+        advance_drawing(p, now);
+    }
+}
+
+/// Spawns the tiles the atlas shows now (and takes down the ones it no longer does): the shape and
+/// the size of each, the tile resolution of the atlas. Called when what they depend on changed.
+fn place_tiles(
+    world: &mut World,
+    p: &mut GraphPreviews,
+    open: &Open,
+    handle: &Handle<DynamicSurfaceMaterial>,
+    now: f32,
+) {
     let want = wanted(p, open);
     let want_tiles: Vec<(String, u32, ThumbShape, ThumbSize)> =
         match p.compiled.as_ref().filter(|c| c.path == open.path) {
@@ -1363,6 +1504,18 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open, now: f32)
         .collect();
     let tiles_changed = current != wanted_now;
     if tiles_changed {
+        // A tile that stays (same node, tag and shape) stays drawn; a new one is not yet.
+        let kept: BTreeSet<(String, u32)> = current
+            .iter()
+            .filter(|c| wanted_now.contains(c))
+            .map(|(n, t, _)| (n.clone(), *t))
+            .collect();
+        let before = p.drawn.len();
+        p.drawn.retain(|k| kept.contains(k));
+        if p.drawn.len() != before {
+            p.drawn_rev += 1;
+        }
+        let scene = p.scene.as_mut().expect("spawned above");
         for (e, ..) in scene.tiles.drain(..) {
             if let Ok(ent) = world.get_entity_mut(e) {
                 ent.despawn();
@@ -1393,6 +1546,7 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open, now: f32)
             scene.tiles.push((e, node.clone(), *tag, *shape));
         }
         p.stats.tiles = scene.tiles.len();
+        p.tiles_rev += 1;
         p.redraw(now);
     }
     let camera = p.scene.as_ref().expect("scene").camera;
@@ -1406,30 +1560,6 @@ fn update_tiles(world: &mut World, p: &mut GraphPreviews, open: &Open, now: f32)
                 ..default()
             });
         }
-    }
-    // The camera: on after a change until the tiles are drawn with a ready pipeline, then for a few
-    // frames more, then left alone.
-    let tiles: Vec<Entity> = p
-        .scene
-        .as_ref()
-        .expect("scene")
-        .tiles
-        .iter()
-        .map(|t| t.0)
-        .collect();
-    let any_tiles = !tiles.is_empty();
-    p.probe.watch(camera, tiles);
-    let on = any_tiles && (p.drawing.is_some() || p.continuous);
-    if let Some(mut c) = world.get_mut::<Camera>(camera)
-        && c.is_active != on
-    {
-        c.is_active = on;
-    }
-    if !any_tiles {
-        p.drawing = None;
-    } else if on {
-        p.stats.draws += 1;
-        advance_drawing(p, now);
     }
 }
 
@@ -1448,9 +1578,22 @@ fn advance_drawing(p: &mut GraphPreviews, now: f32) {
         d.settled = Some(0);
     }
     if let Some(s) = d.settled.as_mut() {
+        let first = *s == 0;
         *s += 1;
         if *s >= SETTLE_FRAMES {
             p.drawing = None;
+        }
+        if first {
+            // Drawn with a ready pipeline: the tiles that are placed are pictures now.
+            let now_drawn: BTreeSet<(String, u32)> = p
+                .scene
+                .as_ref()
+                .map(|s| s.tiles.iter().map(|(_, n, t, _)| (n.clone(), *t)).collect())
+                .unwrap_or_default();
+            if now_drawn != p.drawn {
+                p.drawn = now_drawn;
+                p.drawn_rev += 1;
+            }
         }
         return;
     }
@@ -1595,7 +1738,7 @@ pub(crate) fn update_previews(world: &mut World) {
         world.insert_resource(p);
         return;
     }
-    let open = session_info(world.resource::<GraphEditor>());
+    let open = session_info(world.resource::<GraphEditor>(), &mut p.open_cache);
     let now = world.resource::<GraphEditor>().clock;
     let env = {
         let editor = world.resource::<GraphEditor>();
@@ -1605,7 +1748,7 @@ pub(crate) fn update_previews(world: &mut World) {
             .unwrap_or(&default_index);
         edit_env(editor, index, world.get_resource::<NodeLibrary>())
     };
-    if let Some(open) = &open {
+    if let Some(open) = open.as_deref() {
         if wants_thumbs {
             thumbnails(world, &mut p, open, &env, now);
         } else if p.scene.as_ref().is_some_and(|s| !s.tiles.is_empty()) {
@@ -1614,7 +1757,7 @@ pub(crate) fn update_previews(world: &mut World) {
         }
     }
     if sphere_wanted {
-        sphere(world, &mut p, open.as_ref(), &env, now);
+        sphere(world, &mut p, open.as_deref(), &env, now);
     }
     p.bump_if_changed();
     world.insert_resource(p);
