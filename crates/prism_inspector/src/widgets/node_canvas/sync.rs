@@ -21,7 +21,9 @@ use super::geom::{self, Fold, NodeBox};
 use super::node::{self, NodeInfo, PortShape};
 use super::views::CanvasViews;
 use super::wire::{GridMaterial, GridUniform, WireLook, WireMaterial, WireUniform, wire_uniform};
-use super::{Gesture, GroupFrame, Hover, NodeCanvas, PortDot, WireInfo, WireView, type_color};
+use super::{
+    Gesture, GroupFrame, Hover, NodeCanvas, NodeView, PortDot, WireInfo, WireView, type_color,
+};
 use crate::theme::{PrismTheme, TextRole, token};
 
 /// How many animated wires flow at once (§4.3); the rest draw dashed and still.
@@ -42,6 +44,10 @@ pub(crate) struct SyncState {
     /// The invisible node over what the pointer is on, with its tooltip (`hover.rs`).
     pub(crate) tip_proxy: Option<Entity>,
     nodes: HashMap<String, NodeEntry>,
+    /// The boxes a rebuilt node replaced: they stay for one more frame, so the node is never
+    /// missing (Bevy's retained UI extraction draws a new node one frame after it is spawned;
+    /// despawning the old one at once made a node blink on every selection change).
+    retired: Vec<Entity>,
     nodes_key: Option<u64>,
     wires: HashMap<Target, WireEntry>,
     wires_key: Option<WiresKey>,
@@ -276,6 +282,9 @@ fn despawn_all(commands: &mut Commands, st: &mut SyncState) {
     for (_, n) in st.nodes.drain() {
         commands.entity(n.entity).despawn();
     }
+    for e in st.retired.drain(..) {
+        commands.entity(e).despawn();
+    }
     for (_, w) in st.wires.drain() {
         commands.entity(w.entity).despawn();
     }
@@ -396,6 +405,9 @@ pub(crate) fn sync_canvas(
             if s.x > 1.0 && s.y > 1.0 && s != c.size {
                 c.size = s;
             }
+        }
+        for e in std::mem::take(&mut c.sync.retired) {
+            commands.entity(e).despawn();
         }
         let max = geom::max_zoom(sf);
         if c.max_zoom != max {
@@ -641,7 +653,10 @@ pub(crate) fn sync_canvas(
                     }
                     old => {
                         if let Some(e) = old {
-                            commands.entity(e.entity).despawn();
+                            // One more frame on screen (see `SyncState::retired`), no longer a
+                            // node of the graph for the lookups.
+                            commands.entity(e.entity).remove::<NodeView>();
+                            sync.retired.push(e.entity);
                         }
                         let spawned = node::spawn_node(
                             &mut commands,

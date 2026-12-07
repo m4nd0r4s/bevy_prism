@@ -1079,7 +1079,7 @@ impl GraphPreviews {
 /// A sphere (radius 0.46) with a backdrop quad behind it (the atlas is drawn whole each time, and
 /// a sphere does not cover its cell).
 fn sphere_tile_mesh() -> Mesh {
-    let mut sphere = Sphere::new(0.46).mesh().uv(32, 16);
+    let mut sphere = crate::preview::upright(Sphere::new(0.46).mesh().uv(32, 16));
     let back = Rectangle::new(1.0, 1.0)
         .mesh()
         .build()

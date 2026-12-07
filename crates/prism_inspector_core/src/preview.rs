@@ -63,7 +63,7 @@ impl PreviewScene {
 
     fn mesh(self) -> Mesh {
         let mut m = match self {
-            Self::Sphere => Sphere::new(0.72).mesh().uv(64, 32),
+            Self::Sphere => upright(Sphere::new(0.72).mesh().uv(64, 32)),
             Self::Cube => Cuboid::new(1.0, 1.0, 1.0).mesh().build(),
             Self::Plane => Rectangle::new(1.5, 1.5).mesh().build(),
             Self::Torus => Torus::new(0.3, 0.72)
@@ -227,6 +227,13 @@ pub enum PreviewStatus {
     Showing,
     /// The material cannot be previewed; the text says why.
     Unsupported(String),
+}
+
+/// Bevy's `SphereMeshBuilder::uv` puts the poles on the Z axis, so the camera in front of the
+/// mesh looks straight down a pole (a brick texture turns into rings and wedges). This turns the
+/// mesh so the poles are on Y, as a material test sphere is seen.
+pub fn upright(mesh: Mesh) -> Mesh {
+    mesh.rotated_by(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
 }
 
 /// The preview scene and what it shows (see the [module](self)).
@@ -746,5 +753,63 @@ pub(crate) fn drive_camera(
         && c.is_active != on
     {
         c.is_active = on;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A preview camera in front of the sphere (on +Z) must not look down a pole: Bevy's UV sphere
+    /// has them on Z, so the mesh is turned (`upright`). The top row of the UVs is at the top, and
+    /// on the front half the U coordinate runs across the width.
+    #[test]
+    fn the_preview_sphere_has_its_poles_on_y_and_its_uvs_run_across_the_front() {
+        let m = PreviewScene::Sphere.mesh();
+        let pos: Vec<[f32; 3]> = m
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(|a| a.as_float3())
+            .expect("positions")
+            .to_vec();
+        let uv: Vec<[f32; 2]> = match m.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(bevy::mesh::VertexAttributeValues::Float32x2(v)) => v.clone(),
+            other => panic!("uvs: {other:?}"),
+        };
+        let r = 0.72;
+        for (p, t) in pos.iter().zip(&uv) {
+            if t[1] == 0.0 {
+                assert!(
+                    (p[1] - r).abs() < 1e-4,
+                    "the top row is the north pole: {p:?}"
+                );
+            }
+            if t[1] == 1.0 {
+                assert!(
+                    (p[1] + r).abs() < 1e-4,
+                    "the bottom row is the south pole: {p:?}"
+                );
+            }
+        }
+        // The equator row, the half that faces the camera: U is monotonic in X.
+        let mut front: Vec<(f32, f32)> = pos
+            .iter()
+            .zip(&uv)
+            .filter(|(p, t)| (t[1] - 0.5).abs() < 1e-4 && p[2] > 0.0)
+            .map(|(p, t)| (p[0], t[0]))
+            .collect();
+        front.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(
+            front.len() >= 30,
+            "half of the 64 sectors face the camera: {}",
+            front.len()
+        );
+        let up = front.windows(2).all(|w| w[1].1 >= w[0].1);
+        let down = front.windows(2).all(|w| w[1].1 <= w[0].1);
+        assert!(
+            up || down,
+            "U runs across the front of the sphere: {front:?}"
+        );
+        let span = (front.last().unwrap().1 - front[0].1).abs();
+        assert!(span > 0.4, "the front half covers about half of U: {span}");
     }
 }
