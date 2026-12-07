@@ -331,6 +331,24 @@ fn scroll_tab(world: &mut World, y: f32) {
     }
 }
 
+/// The tooltip delay is real time, so a fixed frame count can end before it elapses on a quick
+/// run or a loaded machine: the check asks again (after the step's own wait) up to `tries` times.
+fn port_tooltip_check(w: &mut World, tries: u32) {
+    let shown = w
+        .query::<&bevy_prism::inspector::widgets::node_canvas::hover::TooltipProxy>()
+        .iter(w)
+        .count()
+        > 0;
+    let tip = w.resource::<bevy_prism::inspector::widgets::kit::TooltipState>().is_visible();
+    if !(shown && tip) && tries > 0 {
+        with_script(w, |s, _| {
+            s.steps.push_front((240, Box::new(move |w| port_tooltip_check(w, tries - 1))));
+        });
+        return;
+    }
+    with_script(w, |s, _| s.ok(shown && tip, "resting on a port shows its tooltip (real pointer)"));
+}
+
 fn with_script(world: &mut World, f: impl FnOnce(&mut EditorScript, &mut World)) {
     let mut s = world.remove_resource::<EditorScript>().unwrap();
     f(&mut s, world);
@@ -1385,21 +1403,7 @@ fn build(s: &mut EditorScript) {
             real_move(w, ui);
         }),
     );
-    add(
-        240,
-        Box::new(|w| {
-            let shown = w
-                .query::<&bevy_prism::inspector::widgets::node_canvas::hover::TooltipProxy>()
-                .iter(w)
-                .count()
-                > 0;
-            let tip =
-                w.resource::<bevy_prism::inspector::widgets::kit::TooltipState>().is_visible();
-            with_script(w, |s, _| {
-                s.ok(shown && tip, "resting on a port shows its tooltip (real pointer)")
-            });
-        }),
-    );
+    add(240, Box::new(|w| port_tooltip_check(w, 4)));
     add(
         40,
         Box::new(|w| {
