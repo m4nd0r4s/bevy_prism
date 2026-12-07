@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use prism_particles::{
@@ -216,6 +217,7 @@ type EffectItem<'a> = (
     &'a GlobalTransform,
     Option<&'a mut EffectInstance>,
     Option<&'a mut VfxRuntime>,
+    Option<&'a RenderLayers>,
 );
 
 /// Defines the private type and starts the instance of each new effect, then feeds every
@@ -232,9 +234,9 @@ fn effects(
     // Parents first: a child waits until its parent's type and instance exist.
     let ready: HashMap<Entity, (EmitterType, Option<InstanceId>)> = effects
         .iter()
-        .filter_map(|(e, _, _, inst, _)| inst.map(|i| (e, (i.ty, i.id))))
+        .filter_map(|(e, _, _, inst, _, _)| inst.map(|i| (e, (i.ty, i.id))))
         .collect();
-    for (entity, mut effect, xf, inst, rt) in &mut effects {
+    for (entity, mut effect, xf, inst, rt, layers) in &mut effects {
         let Some(mut inst) = inst else {
             // A new effect.
             let ty = EmitterType::derived(entity.to_bits(), "effect");
@@ -294,6 +296,7 @@ fn effects(
             seed: effect.seed,
             extra_spawns: spawn_n,
             spawn_scale: 1.0,
+            layers: layers.cloned().unwrap_or_default(),
         };
         match inst.id {
             Some(id) if types.is_running(id) => {

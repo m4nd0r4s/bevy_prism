@@ -13,6 +13,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::diagnostic::FrameCount;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::HashMap;
@@ -805,6 +806,8 @@ struct StartInfo {
     min_duration: f32,
     /// Each emitter's per-instance `#[param]` binds (`Vfx::instance_binds`), by entry.
     binds: Vec<Vec<(String, u32, u32)>>,
+    /// The player's `RenderLayers` (layer 0 without one): the cameras that see its particles.
+    layers: RenderLayers,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -942,6 +945,7 @@ fn start(
             seed: seed ^ (i as u32).wrapping_mul(0x9e37_79b9),
             extra_spawns: 0,
             spawn_scale: 1.0,
+            layers: info.layers.clone(),
         };
         match types.start(key, input) {
             Ok(id) => instances.push(PlayerInstance {
@@ -1173,6 +1177,7 @@ fn players(
         &GlobalTransform,
         &Transform,
         Has<ChildOf>,
+        Option<&RenderLayers>,
     )>,
 ) {
     let lod_cameras: Vec<LodCamera> = cameras
@@ -1186,8 +1191,9 @@ fn players(
         }
     }
     let dt_frame = time.delta_secs().min(1.0 / 30.0);
-    for (entity, mut p, gt, local, has_parent) in &mut q {
+    for (entity, mut p, gt, local, has_parent, layers) in &mut q {
         let xf = &world_transform(gt, local, has_parent);
+        let layers = layers.cloned().unwrap_or_default();
         if p.state == VfxState::Finished && !p.restart_req {
             continue;
         }
@@ -1226,6 +1232,7 @@ fn players(
                 binds: vfx.map_or(Vec::new(), |v| {
                     (0..v.emitters.len()).map(|i| v.instance_binds(i)).collect()
                 }),
+                layers: layers.clone(),
             };
             let started = start(
                 entity,
@@ -1423,6 +1430,7 @@ fn players(
                 seed: rt.seed ^ (i as u32).wrapping_mul(0x9e37_79b9),
                 extra_spawns: 0,
                 spawn_scale,
+                layers: layers.clone(),
             };
             if !types.set_input(pi.id, input) {
                 // Lost its slice to a steal.

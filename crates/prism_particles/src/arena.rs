@@ -115,6 +115,11 @@ pub struct InstanceInput {
     /// emitter as defined, `0.25` a quarter of the particles. A burst never rounds down to nothing
     /// while the scale is above zero. It is what a quality setting and a distance LOD turn.
     pub spawn_scale: f32,
+    /// The render layers of the owner (its `RenderLayers`, layer 0 without one): a camera draws
+    /// the instance's particles only if it renders one of them. The type's draw entity takes the
+    /// union of the layers of its visible instances, so instances of one type on different layers
+    /// are seen by the cameras of either (a type is one draw).
+    pub layers: RenderLayers,
 }
 
 impl Default for InstanceInput {
@@ -131,6 +136,7 @@ impl Default for InstanceInput {
             seed: 0,
             extra_spawns: 0,
             spawn_scale: 1.0,
+            layers: RenderLayers::default(),
         }
     }
 }
@@ -472,6 +478,9 @@ struct Arena {
     readback: bool,
     events: EventState,
     warned_events: bool,
+    /// The render layers the type's draw entity has been given (layer 0 until an instance says
+    /// otherwise).
+    draw_layers: RenderLayers,
 }
 
 /// What the CPU has done with a type's typed-event ring.
@@ -537,6 +546,7 @@ impl Arena {
             readback: false,
             events: EventState::default(),
             warned_events: false,
+            draw_layers: RenderLayers::default(),
             def,
         }
     }
@@ -1813,12 +1823,12 @@ fn prepare<M: ParticleModule>(
     if queue.is_some_and(|q| !q.is_empty()) {
         return;
     }
-    // The cameras that can see the draw entities (they have no `RenderLayers`: layer 0).
-    let drawn_by = RenderLayers::default();
-    let frusta: Vec<Frustum> = cameras
+    // The active cameras, with what they render: a type is seen by the ones that render a layer one
+    // of its instances is on (the draw entity takes those layers, below).
+    let active: Vec<(Frustum, RenderLayers)> = cameras
         .iter()
-        .filter(|(_, c, layers)| c.is_active && layers.is_none_or(|l| l.intersects(&drawn_by)))
-        .map(|(f, _, _)| *f)
+        .filter(|(_, c, _)| c.is_active)
+        .map(|(f, _, l)| (*f, l.cloned().unwrap_or_default()))
         .collect();
     let dt_frame = time.delta_secs().min(1.0 / 30.0);
     let now = time.elapsed_secs();
@@ -1859,6 +1869,20 @@ fn prepare<M: ParticleModule>(
         let Some(module) = modules.get(a.def.module.id().typed::<M>()) else {
             continue;
         };
+        // The layers the instances are on; the draw entity follows, and so do the cameras that
+        // count as seeing the type.
+        let layers = a.instance_layers();
+        if layers != a.draw_layers {
+            if let Some(draw) = a.gpu.as_ref().and_then(|g| g.buffers.draw_entity()) {
+                jobs.set_layers(draw, layers.clone());
+            }
+            a.draw_layers = layers.clone();
+        }
+        let frusta: Vec<Frustum> = active
+            .iter()
+            .filter(|(_, l)| l.intersects(&layers))
+            .map(|(f, _)| *f)
+            .collect();
         let params = module.params();
         let handles = module.mesh_sampler_handles();
         if !handles.is_empty()
@@ -1970,6 +1994,21 @@ fn upload_samplers(
 }
 
 impl Arena {
+    /// The union of the layers of the instances that are drawn (an owner's rows, visible). The
+    /// type's last layers while there are none, so a quiet type does not flicker between layers.
+    fn instance_layers(&self) -> RenderLayers {
+        let mut layers: Option<RenderLayers> = None;
+        for r in &self.rows {
+            if r.state == RowState::Active && !r.emit && r.input.visible {
+                layers = Some(match layers {
+                    Some(l) => l.union(&r.input.layers),
+                    None => r.input.layers.clone(),
+                });
+            }
+        }
+        layers.unwrap_or_else(|| self.draw_layers.clone())
+    }
+
     /// One CPU frame: frees released rows, runs the spawners, the emits and the culling, builds
     /// the requests and uploads the table and the requests.
     fn step(

@@ -30,6 +30,7 @@
 //! A module with `immortal` in `#[particles(..)]` never ages its particles: they live until the
 //! entity goes away, or until something kills them (a collision with `kill`, `on_collide`).
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
@@ -404,6 +405,7 @@ type EmitterQuery = (
     &'static Transform,
     Has<ChildOf>,
     Option<&'static InheritedVisibility>,
+    Option<&'static RenderLayers>,
 );
 
 /// Starts new emitters and feeds the running ones their clock, step and transform.
@@ -423,7 +425,7 @@ fn drive(
         .filter(|(_, c, _)| c.is_active)
         .map(|(g, _, p)| LodCamera::of(g, p))
         .collect();
-    for (entity, e, state, g, local, child, visibility) in &mut q {
+    for (entity, e, state, g, local, child, visibility, layers) in &mut q {
         let matrix = world_matrix(g, local, child);
         // Quality and distance scale the spawners; hidden or far away is not drawn.
         let mut spawn_scale = e.spawn_scale * quality.spawn_scale;
@@ -448,6 +450,7 @@ fn drive(
             seed,
             extra_spawns: 0,
             spawn_scale,
+            layers: layers.cloned().unwrap_or_default(),
         };
         match state {
             Some(mut s) => {

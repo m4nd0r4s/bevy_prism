@@ -452,6 +452,15 @@ pub struct ParticleJobs<'w, 's> {
 }
 
 impl ParticleJobs<'_, '_> {
+    /// Gives a type's draw entity the layers its instances are on.
+    pub(crate) fn set_layers(
+        &mut self,
+        draw: Entity,
+        layers: bevy::camera::visibility::RenderLayers,
+    ) {
+        self.commands.entity(draw).try_insert(layers);
+    }
+
     /// A job covers the slots in use, not the whole buffer (written only when it changed).
     fn cover(&mut self, job: Entity, n_slots: u32) {
         if let Ok(mut d) = self.dispatch.get_mut(job) {

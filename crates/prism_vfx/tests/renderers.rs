@@ -848,3 +848,83 @@ fn two_types_that_share_one_material_handle_both_draw(gpu: &mut GpuTestContext) 
     assert!(left.is_some(), "the first type is drawn");
     assert!(right.is_some(), "the second type is drawn");
 }
+
+/// Particles honour `RenderLayers` (U8s, prism-az1.100; the Studio's Edit World needs it, and so
+/// does split screen or a minimap): a camera draws the particles of a player only if it renders
+/// one of the player's layers. Before, the draw entities had no layers of their own (layer 0), so a
+/// scene on layer 1 lost its sparks to every camera.
+#[prism_test]
+fn particles_honour_render_layers(gpu: &mut GpuTestContext) {
+    use bevy::camera::visibility::RenderLayers;
+    setup(gpu);
+    let cam = |gpu: &mut GpuTestContext, order: isize, layers: Option<RenderLayers>| {
+        let (e, target) = camera(gpu, Vec3::new(0.0, 0.0, 6.0), order);
+        if let Some(l) = layers {
+            gpu.world_mut().entity_mut(e).insert(l);
+        }
+        target
+    };
+    let on_one = cam(gpu, 0, Some(RenderLayers::layer(1)));
+    let on_two = cam(gpu, 1, Some(RenderLayers::layer(2)));
+    let on_both = cam(gpu, 2, Some(RenderLayers::from_layers(&[1, 2])));
+    let on_zero = cam(gpu, 3, None);
+    let mat = std_material(gpu);
+    let mut names = Vec::new();
+    for (name, x, layer) in [("layer_one", -1.5f32, 1usize), ("layer_two", 1.5, 2)] {
+        let module = gpu
+            .world_mut()
+            .resource_mut::<Assets<Steady>>()
+            .add(Steady { life: 5.0 });
+        let ty = EmitterType::new(name);
+        gpu.world_mut()
+            .resource_mut::<ParticleTypes>()
+            .define(
+                &ty,
+                Emitter::new(module)
+                    .capacity(4)
+                    .spawn(Spawn::burst(1))
+                    .render(ParticleRender::billboard(mat.clone()))
+                    .with_stats(),
+            )
+            .expect("defines");
+        let set = gpu
+            .world_mut()
+            .resource_mut::<Assets<EmitterSet>>()
+            .add(EmitterSet::single_of(ty));
+        gpu.spawn((
+            VfxPlayer::new(set),
+            Transform::from_xyz(x, 0.0, 0.0),
+            RenderLayers::layer(layer),
+        ));
+        names.push(name);
+    }
+    gpu.update_until("both bursts", 2400, move |w: &mut World| {
+        let d = w.resource::<ParticleDiagnostics>();
+        names.iter().all(|n| d.get(n).is_some_and(|t| t.alive == 1))
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(24);
+    let seen = |gpu: &mut GpuTestContext, t: &Handle<Image>| {
+        let img = gpu.capture_target(t);
+        (
+            bright(&img, 0..SIZE / 2).is_some(),
+            bright(&img, SIZE / 2..SIZE).is_some(),
+        )
+    };
+    let (one, two) = (seen(gpu, &on_one), seen(gpu, &on_two));
+    let (both, zero) = (seen(gpu, &on_both), seen(gpu, &on_zero));
+    println!("layer 1 camera {one:?}, layer 2 {two:?}, layers 1+2 {both:?}, layer 0 {zero:?}");
+    assert_eq!(
+        one,
+        (true, false),
+        "the layer 1 camera sees the left player only"
+    );
+    assert_eq!(
+        two,
+        (false, true),
+        "the layer 2 camera sees the right player only"
+    );
+    assert_eq!(both, (true, true), "a camera on both layers sees both");
+    assert_eq!(zero, (false, false), "a camera on layer 0 sees neither");
+}
