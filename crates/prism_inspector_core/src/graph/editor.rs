@@ -1452,8 +1452,36 @@ impl GraphEditor {
         match cmd {
             C::AddNode { key, at, from } => {
                 let items = s.palette(env);
-                let Some(item) = items.iter().find(|i| i.key == key) else {
-                    return Outcome::Rejected(format!("the palette has no node `{key}`"));
+                // `lit:0.5`, `lit:1,0,0`, `lit:#ff8800`, `lit:*`: what the quick-add makes of a
+                // typed query (the entry of the kind, with the typed value).
+                let typed_item;
+                let item = match key.strip_prefix("lit:") {
+                    Some(text) => {
+                        let Some(t) = prism_nodes::quick::typed_entry(text) else {
+                            return Outcome::Rejected(format!("`{text}` is not a number"));
+                        };
+                        let base = match &t.op {
+                            Op::Const(Lit::F32(_)) => "const:Float".to_string(),
+                            Op::Const(Lit::Vec(v)) => format!("const:Vec{}", v.len()),
+                            Op::Const(_) => "const:Color".to_string(),
+                            other => format!("op:{}", other.name()),
+                        };
+                        let Some(base) = items.iter().find(|i| i.key == base) else {
+                            return Outcome::Rejected(format!("the palette has no node `{base}`"));
+                        };
+                        typed_item = PaletteItem {
+                            item: edit::Item::Op(t.op),
+                            label: t.label,
+                            ..base.clone()
+                        };
+                        &typed_item
+                    }
+                    None => {
+                        let Some(item) = items.iter().find(|i| i.key == key) else {
+                            return Outcome::Rejected(format!("the palette has no node `{key}`"));
+                        };
+                        item
+                    }
                 };
                 let node = edit::new_node(&s.graph, item, at);
                 let id = node.id.clone();

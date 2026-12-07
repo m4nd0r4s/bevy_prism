@@ -85,6 +85,12 @@ pub struct UiPrefs {
     pub recents: Vec<String>,
     /// How often each command ran from the palette (ids), for "the most used".
     pub usage: BTreeMap<String, u32>,
+    /// The nodes the quick-add added last, newest first (palette keys, U8).
+    pub quick_recent: Vec<String>,
+    /// The nodes starred in the quick-add (palette keys).
+    pub quick_favorites: Vec<String>,
+    /// How often each node was added, as a decaying count (palette keys).
+    pub quick_counts: BTreeMap<String, f32>,
 }
 
 /// The zone's limits and default width (§3.1), logical px.
@@ -117,6 +123,9 @@ impl Default for UiPrefs {
             graph_overlay_mode: false,
             recents: Vec::new(),
             usage: BTreeMap::new(),
+            quick_recent: Vec::new(),
+            quick_favorites: Vec::new(),
+            quick_counts: BTreeMap::new(),
         }
     }
 }

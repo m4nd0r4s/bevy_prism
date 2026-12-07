@@ -570,8 +570,7 @@ impl Rig {
         let mut q = w.query::<&Palette>();
         let p = q.iter(w).next().expect("the palette");
         let table = p.table;
-        let t = w.get::<VirtualTable>(table).expect("its table");
-        (t.first, t.rows, t.visible, table)
+        (p.first as u64, p.lines.len() as u64, p.visible(), table)
     }
 
     fn scroll(&mut self, v: Vec2, unit: bevy::input::mouse::MouseScrollUnit, y: f32) {
@@ -657,13 +656,10 @@ fn the_quick_add_scrolls_with_the_wheel_and_the_trackpad_and_its_scrollbar_follo
     assert_eq!(first, rows - visible as u64, "clamped at the bottom");
     let (track, thumb) = {
         let w = r.gpu.world_mut();
-        let mut q = w.query::<(Entity, &VirtualScrollbar, &Children)>();
-        let (t, _, k) = q
-            .iter(w)
-            .find(|(_, b, _)| b.table == table)
-            .expect("the palette has a scrollbar");
-        (t, k[0])
+        let mut q = w.query::<&Palette>();
+        q.iter(w).next().expect("the palette").scrollbar()
     };
+    let _ = table;
     let (tr, th) = (
         prism_inspector::testing::node_rect(r.gpu.world(), track),
         prism_inspector::testing::node_rect(r.gpu.world(), thumb),

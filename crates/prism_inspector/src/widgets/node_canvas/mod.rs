@@ -259,6 +259,8 @@ pub struct NodeCanvas {
     pub docs_request: Option<String>,
     /// The shortcuts overlay is open (`?`).
     pub shortcuts_open: bool,
+    /// The documentation of a quick-add entry to show (`F1` in the popup).
+    pub(crate) docs_card: Option<palette::DocCard>,
     pub(crate) press: Option<Press>,
     pub(crate) dragged: bool,
     pub(crate) space: Option<bool>,
@@ -602,6 +604,7 @@ pub fn spawn_node_canvas(
         rename_request: None,
         docs_request: None,
         shortcuts_open: false,
+        docs_card: None,
         press: None,
         dragged: false,
         space: None,
