@@ -18,8 +18,8 @@ use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget};
 use bevy::ecs::message::MessageCursor;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension};
 use bevy::render::view::{DebandDither, Msaa};
+use prism_bevy_compat::render::{Extent3d, TextureDimension};
 use prism_gpu::TextureFormat;
 
 /// The render layer of the preview scene (camera, mesh and light).
