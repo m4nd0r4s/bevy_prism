@@ -491,12 +491,18 @@ impl VfxModel {
 /// The world a tool reads. See the [module](self).
 #[derive(SystemParam)]
 pub struct VfxTools<'w, 's> {
-    players: Query<'w, 's, (Entity, &'static VfxPlayer, Option<&'static Name>)>,
+    // What the editor owns (`EditorOwned`) is not the game's effect.
+    players: Query<
+        'w,
+        's,
+        (Entity, &'static VfxPlayer, Option<&'static Name>),
+        Without<prism_gpu::EditorOwned>,
+    >,
     entities: Query<
         'w,
         's,
         (Entity, &'static ParticleEmitterState, Option<&'static Name>),
-        With<ParticleEmitter>,
+        (With<ParticleEmitter>, Without<prism_gpu::EditorOwned>),
     >,
     vfxs: Res<'w, Assets<Vfx>>,
     sets: Res<'w, Assets<EmitterSet>>,

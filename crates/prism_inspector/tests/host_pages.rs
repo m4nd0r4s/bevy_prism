@@ -342,3 +342,49 @@ fn a_layout_file_of_the_older_form_still_loads() {
     assert_eq!(out.last_panel, "Buffers");
     assert_eq!(out.sub_tabs.get("Compute").unwrap(), "Buffers");
 }
+
+/// The Materials page does not list the editor's own `StandardMaterial`s (`EditorAssets`): a host
+/// that draws pick proxies and gizmos in the same world keeps them out of the author's list.
+#[test]
+fn the_materials_page_leaves_out_the_editors_own_materials() {
+    let Some(mut ui) = rig("host_pages_editor_assets", Arc::new(AtomicUsize::new(0))) else {
+        return;
+    };
+    ui.world_mut()
+        .write_message(InspectorUiCommand::Show(Panel::Materials));
+    ui.wait_until("the page", 60, |w| {
+        w.resource::<InspectorUi>().list(Panel::Materials).is_some()
+    });
+    let rows = |ui: &mut UiDriver| {
+        ui.wait_frames(6);
+        let list = ui
+            .world()
+            .resource::<InspectorUi>()
+            .list(Panel::Materials)
+            .unwrap();
+        ui.world()
+            .get::<prism_inspector::widgets::kit::ItemList>(list)
+            .unwrap()
+            .rows
+            .len()
+    };
+    let base = rows(&mut ui);
+    let w = ui.world_mut();
+    let mut editor = w
+        .remove_resource::<prism_gpu::EditorAssets>()
+        .unwrap_or_default();
+    let game = w
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let _proxy = editor.add(
+        &mut w.resource_mut::<Assets<StandardMaterial>>(),
+        StandardMaterial::default(),
+    );
+    w.insert_resource(editor);
+    assert_eq!(
+        rows(&mut ui),
+        base + 1,
+        "the game's material, not the editor's"
+    );
+    drop(game);
+}

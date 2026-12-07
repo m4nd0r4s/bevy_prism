@@ -1298,3 +1298,90 @@ fn undo_100_mixed_steps_across_scopes_round_trip() {
     assert_eq!(gpu.world().resource::<Counter>().0, counter);
     assert_eq!(view(&gpu, &sa).applied, n_a);
 }
+
+/// `EditorAssets` and `EditorOwned` (U8s, prism-az1.100): what an editor owns stays out of the
+/// model's lists (the Materials, Textures and Buffers pages and the palette read it), and what the
+/// game owns is untouched.
+#[test]
+fn inspector_core_leaves_out_what_the_editor_owns() {
+    let Some((mut gpu, _fs)) = setup("inspector_core_editor_owned") else {
+        return;
+    };
+    gpu.world_mut().insert_resource(InspectorEnabled(true));
+    let w = gpu.world_mut();
+    // Materials: a Bevy one and a Prism one each, the editor's marked.
+    let mut editor = w.remove_resource::<prism_gpu::EditorAssets>().unwrap();
+    let game_std = w
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial::default());
+    let pick_std = editor.add(
+        &mut w.resource_mut::<Assets<StandardMaterial>>(),
+        StandardMaterial::default(),
+    );
+    let game_rock = w.resource_mut::<Assets<Rock>>().add(Rock::default());
+    let gizmo_rock = editor.add(&mut w.resource_mut::<Assets<Rock>>(), Rock::default());
+    // Textures: the viewport's render target is the editor's.
+    let target = |w: &mut World| {
+        w.resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                8,
+                8,
+                prism_gpu::TextureFormat::Rgba8UnormSrgb,
+                None,
+            ))
+    };
+    let game_image = target(w);
+    let viewport = target(w);
+    editor.mark(&viewport);
+    w.insert_resource(editor);
+    // Buffers and jobs: two kernels over two buffers, the second owned by the editor.
+    let game_buf = gpu.buffer(blades());
+    let editor_buf = gpu.buffer(blades());
+    gpu.world_mut()
+        .resource_mut::<prism_gpu::EditorAssets>()
+        .mark(editor_buf.handle());
+    gpu.spawn((
+        SwayBlades {
+            blades: game_buf.clone(),
+        },
+        Dispatch::per_element(&game_buf),
+    ));
+    gpu.spawn((
+        prism_gpu::EditorOwned,
+        SwayBlades {
+            blades: editor_buf.clone(),
+        },
+        Dispatch::per_element(&editor_buf),
+    ));
+    gpu.update_until("both jobs exist", 300, |w| {
+        w.query_filtered::<(), With<Dispatch>>().iter(w).count() == 2
+    });
+    let m = model(&mut gpu);
+
+    let has_material = |id: UntypedAssetId| m.materials.iter().any(|x| x.id == id);
+    assert!(
+        has_material(game_std.id().untyped()),
+        "the game's StandardMaterial"
+    );
+    assert!(
+        !has_material(pick_std.id().untyped()),
+        "the editor's StandardMaterial"
+    );
+    assert!(has_material(game_rock.id().untyped()), "the game's Rock");
+    assert!(
+        !has_material(gizmo_rock.id().untyped()),
+        "the editor's Rock"
+    );
+    assert!(m.textures.iter().any(|t| t.id == game_image.id()));
+    assert!(!m.textures.iter().any(|t| t.id == viewport.id()));
+    assert!(m.buffers.iter().any(|b| b.id == game_buf.id()));
+    assert!(!m.buffers.iter().any(|b| b.id == editor_buf.id()));
+    assert_eq!(m.jobs.len(), 1, "{:?}", m.jobs);
+
+    // Taking the mark off lists it again.
+    gpu.world_mut()
+        .resource_mut::<prism_gpu::EditorAssets>()
+        .unmark_id(pick_std.id());
+    let m = model(&mut gpu);
+    assert!(m.materials.iter().any(|x| x.id == pick_std.id().untyped()));
+}

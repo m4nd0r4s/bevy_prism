@@ -11,7 +11,7 @@ use prism_asset::doc::MatDoc;
 use prism_asset::{DynamicAsset, DynamicSurfaceMaterial, MatStore};
 use prism_bevy_compat::render::{BufferUsages, ShaderBuffer, ShaderBufferData, TextureUsages};
 use prism_compute::{JobSchedule, JobStatus, Paused, PrismTimings, Quarantined};
-use prism_gpu::{GpuBytesMirror, ReadbackError, buffer_element};
+use prism_gpu::{EditorAssets, EditorOwned, GpuBytesMirror, ReadbackError, buffer_element};
 use prism_graph::{GpuAccesses, GpuResource, NodeKind, PrismGraph, Scope};
 use prism_material::SurfaceMaterialTypes;
 use prism_material::fields::{MatType, MatValue, Section};
@@ -48,6 +48,13 @@ pub(crate) fn refresh(world: &mut World) {
     model.errors = errors;
     model.frame = frame;
     model.generation += 1;
+}
+
+/// Whether the editor owns the asset (`EditorAssets`): the pages leave it out.
+fn editor_owned(world: &World, id: impl Into<UntypedAssetId>) -> bool {
+    world
+        .get_resource::<EditorAssets>()
+        .is_some_and(|e| e.contains(id))
 }
 
 fn pipelines_of(world: &World, name: &str) -> Vec<PipelineInfo> {
@@ -155,6 +162,9 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
         for t in types.iter() {
             let schema = (t.schema)();
             for id in (t.ids)(world) {
+                if editor_owned(world, id) {
+                    continue;
+                }
                 let Some(values) = (t.snapshot)(world, id) else {
                     continue;
                 };
@@ -215,6 +225,9 @@ fn materials(world: &World, state: &mut InspectorState) -> Vec<MaterialEntry> {
     if let Some(std) = world.get_resource::<Assets<StandardMaterial>>() {
         for (id, m) in std.iter() {
             let id = id.untyped();
+            if editor_owned(world, id) {
+                continue;
+            }
             let path = path_of(id);
             let source = if path.is_some() {
                 ValueSource::File
@@ -298,6 +311,9 @@ fn dynamic_entries<A: DynamicAsset>(
             continue;
         }
         let id = id.untyped();
+        if editor_owned(world, id) {
+            continue;
+        }
         let path = path_of(id);
         let src = path
             .as_ref()
@@ -445,7 +461,8 @@ fn jobs(world: &mut World, state: &mut InspectorState) -> Vec<JobEntry> {
     if let Some(t) = &timings {
         state.timing_frame = t.frames;
     }
-    let mut q = world.query::<JobQuery>();
+    // An entity the editor owns (`EditorOwned`) is not the game's job.
+    let mut q = world.query_filtered::<JobQuery, Without<EditorOwned>>();
     let mut out: Vec<JobEntry> = q
         .iter(world)
         .map(|(entity, status, schedule, acc, paused, quarantined)| {
@@ -513,6 +530,7 @@ fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
     let mut out: Vec<BufferEntry> = assets
         .iter()
         .filter(|(_, b)| b.buffer_usage.contains(BufferUsages::STORAGE))
+        .filter(|(id, _)| !editor_owned(world, *id))
         .map(|(id, b)| {
             let size = match &b.data {
                 ShaderBufferData::Uninitialized(n) => *n,
@@ -584,6 +602,7 @@ fn textures(world: &World) -> Vec<TextureEntry> {
         .unwrap_or_default();
     let mut out: Vec<TextureEntry> = images
         .iter()
+        .filter(|(id, _)| !editor_owned(world, *id))
         .map(|(id, img)| {
             let d = &img.texture_descriptor;
             let name = server

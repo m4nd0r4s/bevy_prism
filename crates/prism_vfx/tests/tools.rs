@@ -211,3 +211,42 @@ fn solo_and_mute_switch_emitters_and_tracks_per_player(gpu: &mut GpuTestContext)
     gpu.update_n(30);
     assert_eq!(lights_on(gpu), 4);
 }
+
+/// An effect the editor owns (`EditorOwned`, U8s) is not in the tools' model: the VFX page lists
+/// the game's effects only.
+#[prism_test]
+fn an_effect_the_editor_owns_is_not_listed(gpu: &mut GpuTestContext) {
+    setup(gpu);
+    let steady = gpu
+        .world_mut()
+        .resource_mut::<Assets<Steady>>()
+        .add(Steady { life: 100.0 });
+    let vfx = gpu.world_mut().resource_mut::<Assets<Vfx>>().add(
+        Vfx::new().looping().duration(10.0).emitter(
+            "smoke",
+            Emitter::new(steady)
+                .capacity(256)
+                .budget(1024)
+                .spawn(Spawn::rate(20.0))
+                .max_lifetime(100.0),
+        ),
+    );
+    let w = gpu.world_mut();
+    let game = w
+        .spawn((VfxPlayer::new(vfx.clone()), Name::new("game")))
+        .id();
+    w.spawn((
+        VfxPlayer::new(vfx.clone()),
+        Name::new("editor"),
+        prism_gpu::EditorOwned,
+    ));
+    gpu.update_n(10);
+    let m = model(gpu);
+    assert_eq!(
+        m.players.len(),
+        1,
+        "{:?}",
+        m.players.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
+    assert_eq!(m.players[0].entity, game);
+}

@@ -106,6 +106,7 @@ extern crate self as prism_gpu;
 
 mod buffer;
 pub mod capabilities;
+pub mod editor;
 pub mod globals;
 pub mod layout;
 mod readback;
@@ -117,6 +118,7 @@ pub use buffer::{
     BufferElement, GpuAssets, GpuBuffer, GpuBufferDesc, GpuTexture, buffer_alive, buffer_element,
 };
 pub use capabilities::{ComputeDisabled, ComputeFallback, GpuCapabilities};
+pub use editor::{EditorAssets, EditorOwned};
 pub use globals::{GlobalsBuffer, MaterialGlobals, MaterialGlobalsAppExt};
 pub use prism_macros::{GpuType, gpu_type};
 pub use readback::{
@@ -139,10 +141,10 @@ use bevy::prelude::*;
 /// Everything needed to use `prism_gpu`.
 pub mod prelude {
     pub use crate::{
-        ComputeFallback, CpuMirror, GpuAssets, GpuBuffer, GpuBufferDesc, GpuCapabilities, GpuEnum,
-        GpuLayout, GpuRead, GpuReadbackCommandsExt, GpuStateLost, GpuTexture, GpuType,
-        GpuTypeAppExt, MaterialGlobals, MaterialGlobalsAppExt, PrismGpuPlugin, TextureFormat,
-        gpu_type,
+        ComputeFallback, CpuMirror, EditorAssets, EditorOwned, GpuAssets, GpuBuffer, GpuBufferDesc,
+        GpuCapabilities, GpuEnum, GpuLayout, GpuRead, GpuReadbackCommandsExt, GpuStateLost,
+        GpuTexture, GpuType, GpuTypeAppExt, MaterialGlobals, MaterialGlobalsAppExt, PrismGpuPlugin,
+        TextureFormat, gpu_type,
     };
 }
 
@@ -164,7 +166,9 @@ pub struct PrismGpuPlugin;
 impl Plugin for PrismGpuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<GpuTypeModules>()
-            .init_resource::<ReadbackLatency>();
+            .init_resource::<ReadbackLatency>()
+            .init_resource::<EditorAssets>()
+            .register_type::<EditorOwned>();
         readback::build(app);
         recovery::build(app);
         capabilities::build(app);

@@ -94,6 +94,25 @@ pub use prism_vfx as vfx;
 ///     .add_plugins((DefaultPlugins, PrismPlugins))
 ///     .run();
 /// ```
+///
+/// **Without the inspector.** With the `inspector` feature the group includes
+/// `bevy_prism::inspector::InspectorPlugin` (`F12` opens it). A host that decides when the shell
+/// exists, or never wants it, takes it out of the group (Bevy's own
+/// `PluginGroupBuilder::disable`) and adds it itself, later and with its own pages
+/// (`bevy_prism::inspector::shell::RegisterPage`), or not at all. The inspector reads Prism's
+/// shader errors, so it needs the rest of the group first:
+///
+/// ```ignore
+/// use bevy::prelude::*;
+/// use bevy_prism::PrismPlugins;
+/// use bevy_prism::inspector::InspectorPlugin;
+///
+/// App::new()
+///     .add_plugins(DefaultPlugins)
+///     .add_plugins(PrismPlugins.build().disable::<InspectorPlugin>())
+///     // The host's own moment (or never): `.add_plugins(InspectorPlugin)`.
+///     .run();
+/// ```
 pub struct PrismPlugins;
 
 impl PluginGroup for PrismPlugins {
