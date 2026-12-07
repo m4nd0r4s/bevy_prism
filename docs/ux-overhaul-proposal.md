@@ -1436,7 +1436,7 @@ Changed (the header card's two icons, the status bar's `· UI 0.0`): `materials_
 
 ### Gate
 
-`scripts/gate.sh --base bab2b61`, a config and a few steps at a time (see the final report of the session for the exact runs).
+`scripts/gate.sh --base bab2b61`, one config and a few steps at a time: `fmt` PASS (37 files). `none`: tests PASS (174 suites, 1,189 tests), doctests PASS (113), clippy PASS (37 examples), doc PASS. `inspector`: tests PASS (182 suites, 1,218), clippy PASS (40 examples), doc PASS, examples PASS (`material_lab`, `grass`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics`). `inspector-2d`: tests PASS (191 suites, 1,252), clippy PASS (42 examples), examples PASS (`material2d`, `vfx_inspector`); `2d` `material2d` PASS. `grass` failed once under load (`SelectPixel without a grass record`, the known flake) and passed alone; `vfx_inspector` failed twice on the unsaved-marker phase described above, fixed.
 
 ### What remains
 
