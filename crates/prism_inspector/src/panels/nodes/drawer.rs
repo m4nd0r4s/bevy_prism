@@ -103,6 +103,7 @@ fn fix_label(f: &Fix) -> String {
     match f {
         Fix::RouteThroughCustom { .. } => "Fix: route through custom".into(),
         Fix::SetNormalSpaceWorld => "Fix: normal space World".into(),
+        Fix::SetSwizzle { mask, .. } => format!("Fix: use {mask}"),
     }
 }
 
@@ -763,6 +764,12 @@ fn on_problem_button(
             Some(Fix::SetNormalSpaceWorld) => {
                 out.write(NodesPanelCommand::SetNormalSpace {
                     space: prism_nodes::NormalSpace::World,
+                });
+            }
+            Some(Fix::SetSwizzle { node, mask }) => {
+                out.write(NodesPanelCommand::SetOp {
+                    node: node.clone(),
+                    op: prism_nodes::Op::Swizzle(mask.clone()),
                 });
             }
             None => {}

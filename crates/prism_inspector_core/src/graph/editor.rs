@@ -135,6 +135,26 @@ pub fn command_label(cmd: &NodesPanelCommand, graph: &Graph) -> String {
             Some(g) => format!("Ungroup {}", g.title),
             None => "Ungroup".into(),
         },
+        C::SetMute { nodes, mute } => format!(
+            "{} {}",
+            if *mute { "Mute" } else { "Unmute" },
+            match nodes.as_slice() {
+                [n] => n.clone(),
+                many => count_of(many.len(), "node"),
+            }
+        ),
+        C::Tidy { selection_only, .. } => {
+            if *selection_only {
+                "Tidy selection".into()
+            } else {
+                "Tidy".into()
+            }
+        }
+        C::Straighten { .. } => "Straighten".into(),
+        C::SetGroupMembers { index, .. } => match graph.groups.get(*index) {
+            Some(g) => format!("Change members of {}", g.title),
+            None => "Change group".into(),
+        },
         C::AddComment { .. } => "Add note".into(),
         C::SetComment { .. } => "Edit note".into(),
         C::DeleteComment { .. } => "Delete note".into(),
@@ -392,6 +412,41 @@ pub enum NodesPanelCommand {
     Ungroup {
         /// The group's index.
         index: usize,
+    },
+    /// Adds nodes to a group and takes others out (dragging a node into or out of a frame,
+    /// proposal §4.7). A node belongs to one group at most: adding it to this one takes it out of
+    /// another. A group left with no member is removed.
+    SetGroupMembers {
+        /// The group's index.
+        index: usize,
+        /// The nodes to add.
+        add: Vec<String>,
+        /// The nodes to take out.
+        remove: Vec<String>,
+    },
+    /// **Mute** (proposal §4.2, M1): bypasses the nodes (`mute: true`), or brings them back. A node
+    /// nothing can pass through is left as it is and the session's notice says why
+    /// ([`Session::can_mute`]). One undo step, one compile.
+    SetMute {
+        /// The nodes.
+        nodes: Vec<String>,
+        /// Muted or not.
+        mute: bool,
+    },
+    /// **Tidy** (M4): the layered layout of [`prism_nodes::edit::layout`], of the whole graph or of
+    /// the selection (which keeps its top left corner). One undo step.
+    Tidy {
+        /// Only the selected nodes.
+        selection_only: bool,
+        /// The size of the boxes the canvas draws, by node; a node that is not listed is
+        /// estimated by the model.
+        sizes: Vec<(String, (f32, f32))>,
+    },
+    /// **Straighten** (M4): moves each selected node up or down so that the wire to its consumer
+    /// is horizontal. One undo step.
+    Straighten {
+        /// The size of the boxes, as for `Tidy`.
+        sizes: Vec<(String, (f32, f32))>,
     },
     /// Adds a sticky note.
     AddComment {
@@ -783,6 +838,11 @@ impl Session {
             }
         }
         edit::palette_items(&self.graph, &env.library, &store)
+    }
+
+    /// Can `node` be muted: something passes through it (proposal §4.2)? `Err` says why not.
+    pub fn can_mute(&self, node: &str, env: &EditEnv) -> Result<(), String> {
+        prism_nodes::can_mute(&self.graph, node, &env.library, &self.store(env))
     }
 
     /// Edits the graph in place as one step of the history (`is_final`: a gesture ends). `f`
@@ -1900,6 +1960,154 @@ impl GraphEditor {
                         gr.color = col.clone();
                     }
                     c
+                });
+                Outcome::Done
+            }
+            C::SetGroupMembers { index, add, remove } => {
+                if index >= s.graph.groups.len() {
+                    return Outcome::Rejected(format!("there is no group {index}"));
+                }
+                let known = |g: &Graph, id: &String| g.node(id).is_some();
+                let add: Vec<String> = add.into_iter().filter(|n| known(&s.graph, n)).collect();
+                let changed = s.edit(true, |g| {
+                    let mut c = false;
+                    for gr in g.groups.iter_mut() {
+                        let before = gr.nodes.len();
+                        gr.nodes.retain(|n| !add.contains(n));
+                        c |= gr.nodes.len() != before;
+                    }
+                    let gr = &mut g.groups[index];
+                    let before = gr.nodes.len();
+                    gr.nodes.retain(|n| !remove.contains(n));
+                    c |= gr.nodes.len() != before;
+                    for n in &add {
+                        if !gr.nodes.contains(n) {
+                            gr.nodes.push(n.clone());
+                            c = true;
+                        }
+                    }
+                    if c {
+                        g.groups.retain(|x| !x.nodes.is_empty());
+                    }
+                    c
+                });
+                if changed && s.selection.group.is_some_and(|i| i >= s.graph.groups.len()) {
+                    s.selection.group = None;
+                }
+                Outcome::Done
+            }
+            C::SetMute { nodes, mute } => {
+                if s.graph.nodes.is_empty() {
+                    return Outcome::Done;
+                }
+                let mut ids: Vec<String> = Vec::new();
+                let mut refused: Option<String> = None;
+                for id in nodes {
+                    if s.graph.node(&id).is_none() {
+                        continue;
+                    }
+                    if mute && let Err(why) = s.can_mute(&id, env) {
+                        refused.get_or_insert(format!("`{id}` can't be muted: {why}"));
+                        continue;
+                    }
+                    ids.push(id);
+                }
+                let changed = s.edit(true, |g| {
+                    let mut c = false;
+                    for n in g.nodes.iter_mut().filter(|n| ids.contains(&n.id)) {
+                        c |= n.mute != mute;
+                        n.mute = mute;
+                    }
+                    c
+                });
+                if changed {
+                    s.recompile(env);
+                }
+                match (changed, refused) {
+                    (false, Some(why)) => {
+                        s.notice = Some(why.clone());
+                        Outcome::Rejected(why)
+                    }
+                    (_, Some(why)) => {
+                        s.notice = Some(why);
+                        Outcome::Done
+                    }
+                    _ => Outcome::Done,
+                }
+            }
+            C::Tidy {
+                selection_only,
+                sizes,
+            } => {
+                use prism_nodes::edit::layout;
+                let store = s.store(env);
+                let sizes: BTreeMap<String, (f32, f32)> = sizes.into_iter().collect();
+                let sel = selection_only.then(|| s.selection.nodes.clone());
+                let moves = {
+                    let g = &s.graph;
+                    let size = |n: &prism_nodes::Node| {
+                        sizes.get(&n.id).copied().unwrap_or_else(|| {
+                            layout::estimate_size(g, n, &env.library, &store, true)
+                        })
+                    };
+                    layout::tidy(g, sel.as_ref(), &size, &layout::TidyOptions::default())
+                };
+                if moves.is_empty() {
+                    return Outcome::Done;
+                }
+                s.cur_label = format!(
+                    "{} {}",
+                    if selection_only {
+                        "Tidy selection:"
+                    } else {
+                        "Tidy"
+                    },
+                    count_of(moves.len(), "node")
+                );
+                s.edit(true, |g| {
+                    layout::apply(g, &moves);
+                    true
+                });
+                Outcome::Done
+            }
+            C::Straighten { sizes } => {
+                use prism_nodes::edit::layout;
+                let store = s.store(env);
+                let sizes: BTreeMap<String, (f32, f32)> = sizes.into_iter().collect();
+                let sel = s.selection.nodes.clone();
+                let moves = {
+                    let g = &s.graph;
+                    let size = |n: &prism_nodes::Node| {
+                        sizes.get(&n.id).copied().unwrap_or_else(|| {
+                            layout::estimate_size(g, n, &env.library, &store, true)
+                        })
+                    };
+                    // The row of a port is its place among the node's visible ports.
+                    let port_y = |n: &prism_nodes::Node, port: &str, input: bool| {
+                        const HEADER: f32 = 28.0;
+                        const TOP_PAD: f32 = 4.0;
+                        const ROW: f32 = 24.0;
+                        let row = if input {
+                            input_ports(g, n, &env.library, &store)
+                                .iter()
+                                .filter(|p| !p.hidden)
+                                .position(|p| p.name == port)
+                        } else {
+                            output_ports(g, n, &env.library, &store, &s.types)
+                                .iter()
+                                .position(|o| port.is_empty() || o.name == port)
+                        };
+                        HEADER + TOP_PAD + (row.unwrap_or(0) as f32 + 0.5) * ROW
+                    };
+                    layout::straighten(g, &sel, &size, &port_y)
+                };
+                if moves.is_empty() {
+                    return Outcome::Done;
+                }
+                s.cur_label = format!("Straighten {}", count_of(moves.len(), "node"));
+                s.edit(true, |g| {
+                    layout::apply(g, &moves);
+                    true
                 });
                 Outcome::Done
             }

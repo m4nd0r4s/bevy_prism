@@ -77,6 +77,33 @@ pub struct GraphDiagnostic {
     pub snippet: Option<String>,
     /// What to do about it.
     pub help: Option<String>,
+    /// A one-click fix the editor can offer (`Fix: use xy`).
+    pub suggest: Option<Suggest>,
+}
+
+/// A fix a diagnostic carries as data: the editor turns it into a button and a command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Suggest {
+    /// Replace the mask of the `Swizzle` node with this one.
+    Swizzle(String),
+}
+
+/// A mask that would be valid for a `Swizzle` over a vector of `width` components, close to
+/// `mask`: the letters of one set (`xyzw` or `rgba`, the first letter chooses), those inside the
+/// width, at most four. `None` when nothing of the mask can be kept or it is already valid.
+pub fn suggest_swizzle(mask: &str, width: Option<u8>) -> Option<String> {
+    let index = |c: char| "xyzw".find(c).or_else(|| "rgba".find(c));
+    let rgba = mask.chars().next().is_some_and(|c| "rgba".contains(c));
+    let letters: &str = if rgba { "rgba" } else { "xyzw" };
+    let w = width.unwrap_or(4) as usize;
+    let out: String = mask
+        .chars()
+        .filter_map(index)
+        .filter(|&i| i < w)
+        .take(4)
+        .filter_map(|i| letters.chars().nth(i))
+        .collect();
+    (!out.is_empty() && out != mask).then_some(out)
 }
 
 impl GraphDiagnostic {
@@ -94,6 +121,7 @@ impl GraphDiagnostic {
             len: 0,
             snippet: None,
             help: None,
+            suggest: None,
         }
     }
 
@@ -126,6 +154,12 @@ impl GraphDiagnostic {
         self.line = src.line;
         self.col = src.col;
         self.len = src.len;
+        self
+    }
+
+    /// With a one-click fix.
+    pub fn suggest(mut self, s: Suggest) -> Self {
+        self.suggest = Some(s);
         self
     }
 

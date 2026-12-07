@@ -66,7 +66,10 @@ pub use compile::{
     Span, TILE_PX, Target, animated_nodes, can_mute, compile, default_name, desugared, enum_flag,
     layout_properties, node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
-pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
+pub use diag::{
+    FormatError, GraphDiagnostic, Severity, Suggest, code, did_you_mean, edit_distance,
+    suggest_swizzle,
+};
 pub use export::{ExportOptions, Exported, Published, export, publish_node};
 pub use host::{HostKind, HostLayout, HostParam, HostSchema, ty_from_wgsl};
 pub use library::{

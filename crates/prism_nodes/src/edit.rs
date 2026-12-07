@@ -561,7 +561,11 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                     default: i.default.clone(),
                 })
                 .collect(),
-            outs: s.outputs.iter().map(|o| (o.name.clone(), Some(o.ty))).collect(),
+            outs: s
+                .outputs
+                .iter()
+                .map(|o| (o.name.clone(), Some(o.ty)))
+                .collect(),
         });
     }
     // Subgraphs (c9z.46).
@@ -596,7 +600,10 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                     default: None,
                 })
                 .collect(),
-            outs: outputs.iter().map(|o| (o.name.clone(), Some(o.ty))).collect(),
+            outs: outputs
+                .iter()
+                .map(|o| (o.name.clone(), Some(o.ty)))
+                .collect(),
         });
     }
     // The graph's own properties.

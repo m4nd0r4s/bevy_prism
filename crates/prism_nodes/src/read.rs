@@ -646,7 +646,11 @@ impl<'a> Dec<'a> {
     }
 
     fn node(&self, v: &V) -> R<Node> {
-        let f = self.fields(v, "a node", &["id", "op", "label", "in", "look", "mute", "at"])?;
+        let f = self.fields(
+            v,
+            "a node",
+            &["id", "op", "label", "in", "look", "mute", "at"],
+        )?;
         let id_f = f.iter().find(|x| x.key == "id");
         let id_v = self.req(f, "id", v, "a node")?;
         let id = self.string(id_v, "id")?;

@@ -43,6 +43,13 @@ pub enum Fix {
     /// Set `settings.normal_space` to `World`: a world-space normal reaches `SurfaceOutput.normal`
     /// (prism-c9z.43).
     SetNormalSpaceWorld,
+    /// Replace the mask of the `Swizzle` node with a valid one (`Fix: use xy`, prism-az1.83).
+    SetSwizzle {
+        /// The node.
+        node: String,
+        /// The mask to write.
+        mask: String,
+    },
 }
 
 /// One entry of the list.
@@ -106,6 +113,13 @@ fn from_diag(d: &prism_nodes::GraphDiagnostic, own: &str, source: ProblemSource)
         (d.code == code::CONTRACT
             && d.help.as_deref() == Some(prism_nodes::compile::NORMAL_SPACE_HELP))
         .then_some(Fix::SetNormalSpaceWorld)
+    })
+    .or_else(|| match (&d.suggest, &d.node) {
+        (Some(prism_nodes::Suggest::Swizzle(mask)), Some(node)) => Some(Fix::SetSwizzle {
+            node: node.clone(),
+            mask: mask.clone(),
+        }),
+        _ => None,
     });
     Problem {
         severity: d.severity,

@@ -1189,9 +1189,17 @@ impl<'a> Ir<'a> {
                 match swizzle_ty(src, mask) {
                     Ok(t) => self.single(i, t),
                     Err(m) => {
-                        self.diags.push(self.node_diag(i, code::TYPE, m).help(
+                        let mut d = self.node_diag(i, code::TYPE, m).help(
                             "the mask uses `xyzw` or `rgba` (not both), within the vector's width",
-                        ));
+                        );
+                        if let Some(better) = crate::diag::suggest_swizzle(mask, src.width()) {
+                            d = d
+                                .help(format!(
+                                    "use `{better}`, or any of x, y, z, w within the vector's width"
+                                ))
+                                .suggest(crate::diag::Suggest::Swizzle(better));
+                        }
+                        self.diags.push(d);
                         self.fail(i);
                     }
                 }
