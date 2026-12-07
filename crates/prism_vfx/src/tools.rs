@@ -488,6 +488,9 @@ impl VfxModel {
     }
 }
 
+/// Emitters of the game: not the editor's own.
+type GameEmitter = (With<ParticleEmitter>, Without<prism_gpu::EditorOwned>);
+
 /// The world a tool reads. See the [module](self).
 #[derive(SystemParam)]
 pub struct VfxTools<'w, 's> {
@@ -498,12 +501,8 @@ pub struct VfxTools<'w, 's> {
         (Entity, &'static VfxPlayer, Option<&'static Name>),
         Without<prism_gpu::EditorOwned>,
     >,
-    entities: Query<
-        'w,
-        's,
-        (Entity, &'static ParticleEmitterState, Option<&'static Name>),
-        (With<ParticleEmitter>, Without<prism_gpu::EditorOwned>),
-    >,
+    entities:
+        Query<'w, 's, (Entity, &'static ParticleEmitterState, Option<&'static Name>), GameEmitter>,
     vfxs: Res<'w, Assets<Vfx>>,
     sets: Res<'w, Assets<EmitterSet>>,
     types: Res<'w, ParticleTypes>,

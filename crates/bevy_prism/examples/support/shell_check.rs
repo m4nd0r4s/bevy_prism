@@ -23,7 +23,7 @@ use bevy::window::PrimaryWindow;
 use bevy_prism::debug::DebugSettings;
 use bevy_prism::example::ExampleCaptures;
 use bevy_prism::inspector::shell::palette::PaletteState;
-use bevy_prism::inspector::shell::{DrawerTab, Group, ShellLayout, ShellMetrics};
+use bevy_prism::inspector::shell::{DrawerTab, PageRegistry, ShellLayout, ShellMetrics};
 use bevy_prism::inspector::{CurrentView, InspectorUi, InspectorUiCommand, Panel, ViewSelection};
 
 /// Frames the phase takes (the script that includes it skips this many frames of its own).
@@ -85,8 +85,9 @@ fn program() -> Vec<(u32, Act)> {
                 // A group opens on the page it was left on (Compute: Dependencies, here).
                 let ui = w.resource::<InspectorUi>();
                 let (now, ready) = (ui.panel, ui.details(ui.panel).is_some());
+                let pages = w.resource::<PageRegistry>();
                 o.ok(
-                    Group::of(now) == Group::of(panel) && ready,
+                    pages.group_of(now) == pages.group_of(panel) && ready,
                     format!(
                         "Ctrl+{} opens {panel:?} ({now:?} shows, page ready: {ready})",
                         key_name(key)

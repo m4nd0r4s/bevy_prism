@@ -1176,6 +1176,16 @@ fn check_named(entity: Entity, p: &VfxPlayer, vfx: &Vfx) {
     }
 }
 
+/// What `players` reads of each player entity.
+type PlayerItem = (
+    Entity,
+    &'static mut VfxPlayer,
+    &'static GlobalTransform,
+    &'static Transform,
+    Has<ChildOf>,
+    Option<&'static RenderLayers>,
+);
+
 /// Advances every player: starts new ones, handles the requests (stop, restart, seek), steps the
 /// clock, feeds the instances and detects `Finished`.
 #[allow(clippy::too_many_arguments)]
@@ -1191,14 +1201,7 @@ fn players(
     mut types: ResMut<ParticleTypes>,
     mut rts: ResMut<Runtimes>,
     mut removed: RemovedComponents<VfxPlayer>,
-    mut q: Query<(
-        Entity,
-        &mut VfxPlayer,
-        &GlobalTransform,
-        &Transform,
-        Has<ChildOf>,
-        Option<&RenderLayers>,
-    )>,
+    mut q: Query<PlayerItem>,
 ) {
     let lod_cameras: Vec<LodCamera> = cameras
         .iter()
