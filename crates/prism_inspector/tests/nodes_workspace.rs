@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, ValueChange};
 use common::workspace::*;
 use prism_inspector::panels::nodes::{NodesUi, NodesUiCommand, WsDrawerTab};
-use prism_inspector::testing::UiDriver;
+use prism_inspector::testing::{Crop, UiDriver};
 use prism_inspector::widgets::NodeCanvas;
 use prism_inspector::widgets::node_canvas::controls::NodeControl;
 use prism_inspector_core::graph::{
@@ -662,6 +662,64 @@ fn the_main_preview_renders_on_demand_and_keeps_the_mesh_light_and_background_in
         Some("mul")
     );
     assert_eq!(ui.text("nodes.preview.caption"), "node `mul`");
+}
+
+/// The share of the main preview's box that shows the mesh: pixels that differ from the corner's
+/// (the background). A viewport whose image was resized and not drawn into again is empty, and the
+/// box's own dark fill shows through it.
+fn preview_lit(ui: &mut UiDriver) -> f32 {
+    let img = ui.crop(Crop::Id("nodes.preview.box", 0.0));
+    let bg = img.pixel(img.width / 2, 12);
+    let lit = (0..img.height)
+        .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+        .filter(|(x, y)| {
+            let p = img.pixel(*x, *y);
+            (0..3).any(|c| p[c].abs_diff(bg[c]) > 12)
+        })
+        .count();
+    lit as f32 / (img.width * img.height) as f32
+}
+
+/// prism-az1.101 (the author's hand check): resizing the main preview turned it black, and it came
+/// back only after a few clicks on it. The picture is an image the viewport node resizes whenever
+/// its layout changes (the image is then empty), and the on-demand camera was asleep: a resize is a
+/// change, and wakes it.
+#[test]
+fn the_main_preview_is_not_black_after_it_is_resized() {
+    let Some(mut ui) = rig("ws_preview_resize") else {
+        return;
+    };
+    open_nodes(&mut ui, 3);
+    open_graph(&mut ui, "materials/small.pgraph");
+    open_workspace(&mut ui);
+    ui.wait_frames(60);
+    let camera_on = |ui: &UiDriver| {
+        let mp = ui.world().resource::<MaterialPreview>();
+        mp.camera()
+            .and_then(|c| ui.world().get::<Camera>(c))
+            .is_some_and(|c| c.is_active)
+    };
+    assert!(!camera_on(&ui), "idle: the camera is off");
+    let before = preview_lit(&mut ui);
+    assert!(before > 0.1, "the preview shows the mesh: {before:.2} lit");
+    // The size chip: small, medium, large (the box is 180, 240 and 320 px).
+    for _ in 0..3 {
+        ui.click("nodes.preview.size");
+        // Long enough for the on-demand camera to go back to sleep (24 frames) twice over.
+        ui.wait_frames(60);
+        let lit = preview_lit(&mut ui);
+        assert!(lit > 0.1, "after the size changed: {lit:.2} lit");
+        assert!(!camera_on(&ui), "and it sleeps again");
+    }
+    // The zone: a wider and a narrower one move and re-lay the box out.
+    for width in [720.0, 420.0, 520.0] {
+        ui.world_mut()
+            .write_message(prism_inspector::InspectorUiCommand::ZoneWidth(width));
+        ui.wait_frames(60);
+        let lit = preview_lit(&mut ui);
+        assert!(lit > 0.1, "after the zone is {width} px: {lit:.2} lit");
+        assert!(!camera_on(&ui), "and it sleeps again");
+    }
 }
 
 // ---- the toolbar ---------------------------------------------------------------------------------

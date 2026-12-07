@@ -429,6 +429,7 @@ pub(crate) fn build(app: &mut App) {
                 blackboard::update,
                 inspector::update,
                 main_preview::update,
+                main_preview::wake_on_resize.after(main_preview::update),
                 drawer::update,
                 inspector::focus_rename.after(inspector::update),
                 workspace::persist_layout,

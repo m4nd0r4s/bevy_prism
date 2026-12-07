@@ -597,6 +597,27 @@ pub(crate) fn update(
     let _ = graph_title;
 }
 
+/// A resize is a change (prism-az1.101). The viewport node resizes the picture's image whenever its
+/// layout changes (`update_viewport_render_target_size`: the size chip, the zone, the window, the
+/// scale), and a resized image is empty until the camera draws into it again; the camera of a
+/// render-on-demand preview was asleep, so the picture stayed black until a click woke it. A new
+/// viewport node counts too: it is a changed layout.
+pub(crate) fn wake_on_resize(
+    resized: Query<
+        (),
+        (
+            With<PreviewNode>,
+            Or<(Changed<ComputedNode>, Changed<ViewportNode>)>,
+        ),
+    >,
+    mp: Res<MaterialPreview>,
+    mut out: MessageWriter<InspectorCommand>,
+) {
+    if mp.on_demand && !resized.is_empty() {
+        out.write(InspectorCommand::PreviewWake);
+    }
+}
+
 /// The light fields send the command.
 fn on_light(
     ev: On<ValueChange<f32>>,
