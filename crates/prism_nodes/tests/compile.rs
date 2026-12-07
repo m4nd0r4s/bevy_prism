@@ -942,3 +942,49 @@ fn a_world_space_normal_into_a_tangent_space_port_is_a_warning_with_the_fix() {
                  (id: "out", op: SurfaceOutput, in: (normal: From("s")))"#;
     assert!(space_warnings(&normal_graph("Tangent", sum)).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// `Compiled::animated` (§4.10, M3): the nodes whose value changes in time
+// ---------------------------------------------------------------------------
+
+/// `Time` and `SinTime` are animated and so is everything downstream of them, whatever order the
+/// nodes are stored in; a constant chain is not.
+#[test]
+fn animated_is_what_time_feeds() {
+    let mut g = Graph::new("anim", Kind::Surface);
+    // Stored against the flow: the reader of `wave` comes first.
+    g.nodes.push(
+        Node::new("tint", Op::Mul)
+            .with("a", Wire::from("wave"))
+            .with("b", Wire::Const(Lit::F32(0.5))),
+    );
+    g.nodes.push(
+        Node::new("wave", Op::Add)
+            .with("a", Wire::from("t"))
+            .with("b", Wire::Const(Lit::F32(1.0))),
+    );
+    g.nodes.push(Node::new("t", Op::Time));
+    g.nodes.push(Node::new("s", Op::SinTime));
+    g.nodes.push(Node::new("k", Op::Const(Lit::F32(2.0))));
+    g.nodes.push(
+        Node::new("still", Op::Mul)
+            .with("a", Wire::from("k"))
+            .with("b", Wire::Const(Lit::F32(0.5))),
+    );
+    g.nodes.push(
+        Node::new("out", Op::SurfaceOutput)
+            .with("roughness", Wire::from("tint"))
+            .with("metallic", Wire::from("still")),
+    );
+    let animated = prism_nodes::animated_nodes(&g);
+    let names: Vec<&str> = animated.iter().map(String::as_str).collect();
+    assert_eq!(names, ["out", "s", "t", "tint", "wave"]);
+    let c = compile(&g, &NodeLibrary::default(), &CompileOptions::default());
+    assert_eq!(c.animated, animated, "compile reports the same set");
+    // A graph with an error still says which nodes are animated.
+    g.nodes
+        .push(Node::new("bad", Op::Mul).with("a", Wire::from("nowhere")));
+    let c = compile(&g, &NodeLibrary::default(), &CompileOptions::default());
+    assert!(!c.ok());
+    assert!(c.animated.contains("wave"));
+}

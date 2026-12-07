@@ -256,5 +256,6 @@ pub(super) fn compile_target(
         requirements,
         diagnostics: diags,
         previews: Vec::new(),
+        animated: BTreeSet::new(),
     }
 }

@@ -594,6 +594,9 @@ pub struct Session {
     pub diagnostics: Vec<GraphDiagnostic>,
     /// The canonical text of the last compile.
     pub text: String,
+    /// The nodes whose value changes in time (`Compiled::animated` of the last compile): the
+    /// canvas flows the wires they feed.
+    pub animated: std::collections::BTreeSet<String>,
     /// The `Compiled::key` of the last compile that had no error.
     pub key: Option<u64>,
     /// The last compile had no error.
@@ -639,6 +642,7 @@ impl Session {
             cur_label: String::new(),
             selection: Selection::default(),
             types: Types::new(),
+            animated: Default::default(),
             diagnostics: Vec::new(),
             text: String::new(),
             key: None,
@@ -799,6 +803,7 @@ impl Session {
         match compile_full(&self.path, &self.graph, env) {
             Ok(full) => {
                 self.types = full.types;
+                self.animated = full.pending.compiled.animated.clone();
                 self.diagnostics = full.diagnostics;
                 self.ok = full.pending.compiled.ok();
                 if self.ok {
@@ -816,6 +821,7 @@ impl Session {
             Err(e) => {
                 let (text, d) = *e;
                 self.types = Types::new();
+                self.animated = prism_nodes::animated_nodes(&self.graph);
                 self.diagnostics = vec![d];
                 self.ok = false;
                 self.pending = None;

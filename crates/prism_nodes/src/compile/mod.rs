@@ -175,6 +175,11 @@ pub struct Compiled {
     /// A preview compile ([`Mode::Preview`], [`Mode::PreviewNode`]): what each requested node
     /// shows, or why it has no thumbnail. Empty otherwise.
     pub previews: Vec<NodePreview>,
+    /// The nodes whose value changes in time: `Time` and `SinTime` and everything downstream of
+    /// them in this graph (§4.10, M3). The canvas draws a flow along the wires they feed. A
+    /// subgraph node counts only through its inputs: what a subgraph does with `Time` inside is
+    /// not looked into.
+    pub animated: BTreeSet<String>,
 }
 
 impl Compiled {
@@ -209,6 +214,37 @@ fn failed(mut diagnostics: Vec<GraphDiagnostic>, layout: Option<GraphLayout>) ->
         requirements: Vec::new(),
         diagnostics,
         previews: Vec::new(),
+        animated: BTreeSet::new(),
+    }
+}
+
+/// The nodes of `graph` whose value changes in time: a `Time` or `SinTime` node and every node
+/// that reads one of those nodes, directly or through other nodes (the wires the canvas animates).
+pub fn animated_nodes(graph: &Graph) -> BTreeSet<String> {
+    let mut animated: BTreeSet<String> = graph
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.op, Op::Time | Op::SinTime))
+        .map(|n| n.id.clone())
+        .collect();
+    // Nodes are not stored in dependency order: walk until nothing is added.
+    loop {
+        let before = animated.len();
+        for n in &graph.nodes {
+            if animated.contains(&n.id) {
+                continue;
+            }
+            let reads = n.inputs.0.iter().any(|p| match &p.wire {
+                Wire::From(src, _) => animated.contains(src),
+                Wire::Const(_) => false,
+            });
+            if reads {
+                animated.insert(n.id.clone());
+            }
+        }
+        if animated.len() == before {
+            return animated;
+        }
     }
 }
 
@@ -417,6 +453,12 @@ fn check_normal_space(g: &Graph, lib: &NodeLibrary, diags: &mut Vec<GraphDiagnos
 /// next save writes the new path. A `Call` of a deprecated function (`@node(deprecated = ..)`)
 /// gets a warning that says why.
 pub fn compile(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
+    let mut c = compile_named(graph, library, options);
+    c.animated = animated_nodes(graph);
+    c
+}
+
+fn compile_named(graph: &Graph, library: &NodeLibrary, options: &CompileOptions) -> Compiled {
     // A graph with no `name` is named after its file (`materials/moss_stone.pgraph` is
     // `moss_stone`), and an enum switch becomes nested static switches, before anything else
     // reads the graph.
@@ -1331,6 +1373,7 @@ fn compile_graph(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         requirements,
         diagnostics: diags,
         previews,
+        animated: BTreeSet::new(),
     }
 }
 

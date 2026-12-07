@@ -62,8 +62,8 @@ pub use compile::NORMAL_SPACE_HELP;
 pub use compile::{
     ATLAS_TILES, CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, NodePreview,
     PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind, PreviewState, SourceMap,
-    Span, TILE_PX, Target, compile, default_name, desugared, enum_flag, layout_properties,
-    node_types, route_through_custom, shader_def_name, text_key, type_check,
+    Span, TILE_PX, Target, animated_nodes, compile, default_name, desugared, enum_flag,
+    layout_properties, node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};
 pub use export::{ExportOptions, Exported, Published, export, publish_node};
