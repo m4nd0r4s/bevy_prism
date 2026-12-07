@@ -18,7 +18,7 @@
 //! | Annotation | Meaning |
 //! |---|---|
 //! | plain text | the description (tooltip and search) |
-//! | `@node(category, name, keywords, icon, deprecated)` | marks the function as a node |
+//! | `@node(category, name, keywords, icon, deprecated, default_input)` | marks the function as a node; `default_input` is the port a dropped wire connects to when several fit |
 //! | `@param(port, range = a..b, default = x, ui = "color" \| "hdr" \| "slider", hidden)` | metadata of one input port |
 //! | `@out(a, b)` | names the output ports (a struct return: its members, in order; a `vec2` return: its components) |
 //! | `@stage(any \| fragment \| vertex \| compute \| light \| ambient)` | where the node may be used (default `any`) |
@@ -952,7 +952,7 @@ fn read_sidecar(module: &str, text: &str, notes: &mut Vec<ScanNote>) -> Result<S
                                 }
                             },
                             "category" | "name" | "keywords" | "icon" | "deprecated" | "stage"
-                            | "description" | "renamed_from" | "requires" => {
+                            | "description" | "renamed_from" | "requires" | "default_input" => {
                                 let pv = v_to_pv(&x.value).ok_or_else(|| {
                                     err(
                                         &x.value.span,
@@ -965,7 +965,7 @@ fn read_sidecar(module: &str, text: &str, notes: &mut Vec<ScanNote>) -> Result<S
                                 return Err(err(
                                     &x.key_span,
                                     format!(
-                                        "unknown field `{other}` in a sidecar node (fn, category, name, keywords, icon, deprecated, stage, description, renamed_from, params, out)"
+                                        "unknown field `{other}` in a sidecar node (fn, category, name, keywords, icon, deprecated, default_input, stage, description, renamed_from, params, out)"
                                     ),
                                 ));
                             }
@@ -1211,6 +1211,24 @@ pub(crate) fn scan(
                 }
                 "description" => meta.description = text,
                 "renamed_from" => meta.renamed_from = Some(text),
+                "default_input" => {
+                    if inputs.iter().any(|i| i.name == text) {
+                        meta.default_input = Some(text);
+                    } else {
+                        notes.push(ScanNote {
+                            function: Some(name.clone()),
+                            line,
+                            message: format!(
+                                "`default_input = \"{text}\"`: the function has no parameter `{text}` (it has {})",
+                                inputs
+                                    .iter()
+                                    .map(|i| format!("`{}`", i.name))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                        });
+                    }
+                }
                 "stage" => match StageReq::parse(&text) {
                     Some(st) => stage = st,
                     None => notes.push(ScanNote {
@@ -1231,7 +1249,7 @@ pub(crate) fn scan(
                 other => notes.push(ScanNote {
                     function: Some(name.clone()),
                     line,
-                    message: format!("`@node({other} = ..)` is not a key (category, name, keywords, icon, deprecated)"),
+                    message: format!("`@node({other} = ..)` is not a key (category, name, keywords, icon, deprecated, default_input)"),
                 }),
             }
         }

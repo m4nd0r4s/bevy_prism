@@ -5,6 +5,8 @@
 //! All of it is a pure function of a [`Graph`], the [`NodeLibrary`] and the [`GraphStore`], so the
 //! editor model and its tests need no UI.
 
+pub mod layout;
+
 use std::collections::BTreeMap;
 
 use crate::catalog;
@@ -355,11 +357,37 @@ pub struct PaletteItem {
     pub output: Option<Ty>,
     /// A compile warning will say why.
     pub deprecated: bool,
+    /// The input a wire connects to when several fit (M2: `@node(default_input = ..)`, or the
+    /// catalog's table for an intrinsic).
+    pub default_input: Option<String>,
+    /// The signature the docs pane and the docs popup show: the inputs with what they take and
+    /// their defaults.
+    pub signature: Vec<SigIn>,
+    /// The outputs, with their types when the entry fixes them.
+    pub outs: Vec<(String, Option<Ty>)>,
+}
+
+/// One input of a palette entry's signature (the docs pane, proposal §4.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SigIn {
+    /// The port name.
+    pub name: String,
+    /// What it takes.
+    pub accepts: Accepts,
+    /// What an unconnected port uses.
+    pub default: Option<Lit>,
 }
 
 impl PaletteItem {
-    /// The first input port a wire of type `ty` fits, preferring an exact type.
+    /// The input port a wire of type `ty` connects to: the entry's `default_input` when the wire
+    /// fits it (M2), else the first one it fits, preferring an exact type.
     pub fn first_input_for(&self, ty: Ty) -> Option<usize> {
+        if let Some(d) = &self.default_input
+            && let Some(i) = self.inputs.iter().position(|(n, _)| n == d)
+            && self.inputs[i].1.conv(ty).is_some()
+        {
+            return Some(i);
+        }
         let exact = self
             .inputs
             .iter()
@@ -382,11 +410,25 @@ fn item(
     store: &GraphStore,
 ) -> PaletteItem {
     let node = Node::new("_", op.clone());
-    let inputs = input_ports(graph, &node, lib, store)
+    let ports = input_ports(graph, &node, lib, store);
+    let signature = ports
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| SigIn {
+            name: p.name.clone(),
+            accepts: p.accepts,
+            default: p.default.clone(),
+        })
+        .collect();
+    let inputs = ports.into_iter().map(|p| (p.name, p.accepts)).collect();
+    let outs = output_ports(graph, &node, lib, store, &Types::new())
         .into_iter()
-        .map(|p| (p.name, p.accepts))
+        .map(|o| (o.name, o.ty))
         .collect();
     PaletteItem {
+        default_input: catalog::default_input(op.name()).map(String::from),
+        signature,
+        outs,
         key,
         title: title.to_string(),
         category: category.to_string(),
@@ -508,6 +550,18 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                 .collect(),
             output: (s.outputs.len() == 1).then(|| s.outputs[0].ty),
             deprecated: s.meta.deprecated.is_some(),
+            default_input: s.meta.default_input.clone(),
+            signature: s
+                .inputs
+                .iter()
+                .filter(|i| !i.hidden)
+                .map(|i| SigIn {
+                    name: i.name.clone(),
+                    accepts: Accepts::Fixed(i.ty),
+                    default: i.default.clone(),
+                })
+                .collect(),
+            outs: s.outputs.iter().map(|o| (o.name.clone(), Some(o.ty))).collect(),
         });
     }
     // Subgraphs (c9z.46).
@@ -533,6 +587,16 @@ pub fn palette_items(graph: &Graph, lib: &NodeLibrary, store: &GraphStore) -> Ve
                 .collect(),
             output: (outputs.len() == 1).then(|| outputs[0].ty),
             deprecated: false,
+            default_input: None,
+            signature: inputs
+                .iter()
+                .map(|p| SigIn {
+                    name: p.name.clone(),
+                    accepts: Accepts::Fixed(p.ty),
+                    default: None,
+                })
+                .collect(),
+            outs: outputs.iter().map(|o| (o.name.clone(), Some(o.ty))).collect(),
         });
     }
     // The graph's own properties.

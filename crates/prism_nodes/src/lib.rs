@@ -51,6 +51,7 @@ pub mod lit;
 pub mod migrate;
 pub mod model;
 mod ops;
+pub mod quick;
 pub mod read;
 pub mod scan;
 pub mod store;
@@ -62,7 +63,7 @@ pub use compile::NORMAL_SPACE_HELP;
 pub use compile::{
     ATLAS_TILES, CompileOptions, Compiled, Cond, FixError, GraphLayout, Mode, NodePreview,
     PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind, PreviewState, SourceMap,
-    Span, TILE_PX, Target, animated_nodes, compile, default_name, desugared, enum_flag,
+    Span, TILE_PX, Target, animated_nodes, can_mute, compile, default_name, desugared, enum_flag,
     layout_properties, node_types, route_through_custom, shader_def_name, text_key, type_check,
 };
 pub use diag::{FormatError, GraphDiagnostic, Severity, code, did_you_mean, edit_distance};

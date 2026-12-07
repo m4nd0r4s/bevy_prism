@@ -92,6 +92,179 @@ pub fn type_check(
     (types, ir.diags)
 }
 
+/// The type of what `wire` carries, from the types of the graph (`None` when it is not known).
+fn wire_type(wire: &Wire, types: &NodeTypes) -> Option<Ty> {
+    match wire {
+        Wire::Const(l) => Some(l.ty()),
+        Wire::From(src, port) => {
+            let outs = types.get(src)?;
+            match port {
+                Some(p) => outs.iter().find(|(n, _)| n == p).map(|(_, t)| *t),
+                None => outs.first().map(|(_, t)| *t),
+            }
+        }
+    }
+}
+
+/// What a muted node passes through for its output `ty`: the wire of its first input whose type
+/// converts to `ty` (Blender's rule, proposal §4.2). `None` when no wired input does.
+fn pass_through(
+    graph: &Graph,
+    node: &Node,
+    ty: Option<Ty>,
+    types: &NodeTypes,
+    library: &NodeLibrary,
+    store: &GraphStore,
+) -> Option<Wire> {
+    let ports = crate::edit::input_ports(graph, node, library, store);
+    for p in &ports {
+        let Some(w) = node.inputs.get(&p.name).map(|x| &x.wire) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (wire_type(w, types), ty) else {
+            // A type nobody knows: the first wired input is the best guess.
+            return Some(w.clone());
+        };
+        if crate::ty::convert(from, to).is_ok() {
+            return Some(w.clone());
+        }
+    }
+    None
+}
+
+/// The graph with every muted node bypassed (`Node::mute`, proposal M1): each consumer of a muted
+/// node reads what the node would have passed through (its first input that converts to the
+/// output's type, or a zero when none does), and the node itself becomes a `Reroute` of its first
+/// output's pass-through (it keeps its id, so a diagnostic or a preview that names it still finds
+/// it). Output nodes are never muted. `None` if the graph has no muted node.
+pub(crate) fn bypass_muted(
+    graph: &Graph,
+    library: &NodeLibrary,
+    store: &GraphStore,
+) -> Option<Graph> {
+    let muted: Vec<usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.mute && !n.op.is_output())
+        .map(|(i, _)| i)
+        .collect();
+    if muted.is_empty() {
+        return None;
+    }
+    let types = node_types(graph, library, store);
+    let mut out = graph.clone();
+    for &i in &muted {
+        let node = &graph.nodes[i];
+        let outs: Vec<(String, Option<Ty>)> = match types.get(&node.id) {
+            Some(o) if !o.is_empty() => o.iter().map(|(n, t)| (n.clone(), Some(*t))).collect(),
+            _ => vec![("out".to_string(), None)],
+        };
+        let zero = |ty: Option<Ty>| Wire::Const(crate::edit::default_lit(ty.unwrap_or(Ty::F32)));
+        let chosen: Vec<Wire> = outs
+            .iter()
+            .map(|(_, t)| {
+                pass_through(graph, node, *t, &types, library, store).unwrap_or_else(|| zero(*t))
+            })
+            .collect();
+        // Consumers read the pass-through of the output they named (the first one by default).
+        for n in &mut out.nodes {
+            if n.id == node.id {
+                continue;
+            }
+            for p in &mut n.inputs.0 {
+                let Wire::From(src, port) = &p.wire else {
+                    continue;
+                };
+                if src != &node.id {
+                    continue;
+                }
+                let k = match port {
+                    Some(name) => outs.iter().position(|(o, _)| o == name),
+                    None => Some(0),
+                };
+                if let Some(k) = k {
+                    p.wire = chosen[k].clone();
+                }
+            }
+        }
+        if let Some(m) = out.nodes.iter_mut().find(|n| n.id == node.id) {
+            m.op = Op::Reroute;
+            m.inputs = Ports::default();
+            m.inputs.set("v", chosen[0].clone());
+            m.mute = false;
+        }
+    }
+    Some(out)
+}
+
+/// Can `node` be muted? A node can when something passes through it: a `Const` (it becomes a
+/// zero) or a node with an input whose type converts to its output's (Blender's rule, §4.2).
+/// `Err` carries the reason (`no input passes through`); an output node cannot be muted.
+pub fn can_mute(
+    graph: &Graph,
+    node: &str,
+    library: &NodeLibrary,
+    store: &GraphStore,
+) -> Result<(), String> {
+    use crate::edit::Accepts;
+    let Some(n) = graph.node(node) else {
+        return Err(format!("the graph has no node `{node}`"));
+    };
+    if n.op.is_output() {
+        return Err("an output node cannot be muted".into());
+    }
+    if matches!(n.op, Op::Const(_) | Op::Reroute) {
+        return Ok(());
+    }
+    let types = node_types(graph, library, store);
+    let out_ty = types
+        .get(node)
+        .and_then(|o| o.first())
+        .map(|(_, t)| *t)
+        .or_else(
+            || match crate::edit::output_ports(graph, n, library, store, &types).first() {
+                Some(o) => o.ty,
+                None => None,
+            },
+        );
+    let ports = crate::edit::input_ports(graph, n, library, store);
+    let ok = ports.iter().any(|p| match (p.accepts, out_ty) {
+        (_, None) | (Accepts::Any, _) => true,
+        (Accepts::Number, Some(t)) => {
+            t.width().is_some()
+                && matches!(
+                    t.scalar(),
+                    Some(crate::ty::Scalar::F32 | crate::ty::Scalar::I32 | crate::ty::Scalar::U32)
+                )
+        }
+        (Accepts::Fixed(f), Some(t)) => crate::ty::convert(f, t).is_ok(),
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("no input passes through".into())
+    }
+}
+
+/// The store with the muted nodes of its graphs bypassed (a subgraph or a light graph can have
+/// muted nodes too), or `None` if none has any.
+pub(crate) fn bypass_store(store: &GraphStore, library: &NodeLibrary) -> Option<GraphStore> {
+    if !store
+        .graphs()
+        .any(|(_, g)| g.nodes.iter().any(|n| n.mute && !n.op.is_output()))
+    {
+        return None;
+    }
+    let mut out = store.clone();
+    for (path, g) in store.graphs() {
+        if let Some(b) = bypass_muted(g, library, store) {
+            out.insert(path, b);
+        }
+    }
+    Some(out)
+}
+
 fn fresh_id(g: &Graph, base: &str) -> String {
     let mut id = base.to_string();
     let mut k = 2;

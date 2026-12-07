@@ -13,6 +13,20 @@ use crate::lit::Lit;
 use crate::model::{Op, Space, XKind};
 use crate::ty::Ty;
 
+/// The input a wire dropped on empty canvas connects to when several fit, for an intrinsic
+/// (`None`: the first that fits). The library's functions say it with `@node(default_input = ..)`
+/// (proposal M2, Godot's `get_default_input_port`): a `Mix` takes a `Time` as its `t`, a
+/// `Smoothstep` as its `x`.
+pub fn default_input(op_name: &str) -> Option<&'static str> {
+    Some(match op_name {
+        "Mix" => "t",
+        "Smoothstep" | "Clamp" | "Step" => "x",
+        "Pow" => "a",
+        "Select" => "f",
+        _ => return None,
+    })
+}
+
 /// One compiler intrinsic as the palette shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IntrinsicInfo {
@@ -69,15 +83,20 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
         "A constant: a number, a vector, a color, an integer or a bool.",
     ),
     // Arithmetic.
-    ("Add", "Arithmetic", "plus, sum", "`a + b`."),
-    ("Sub", "Arithmetic", "minus, difference", "`a - b`."),
+    ("Add", "Arithmetic", "plus, sum, add, +", "`a + b`."),
+    (
+        "Sub",
+        "Arithmetic",
+        "minus, difference, subtract, -",
+        "`a - b`.",
+    ),
     (
         "Mul",
         "Arithmetic",
-        "times, multiply, scale, matrix",
+        "times, multiply, scale, matrix, *",
         "`a * b` over numbers, vectors and matrices (matrix times vector, matrix times matrix).",
     ),
-    ("Div", "Arithmetic", "divide, ratio", "`a / b`."),
+    ("Div", "Arithmetic", "divide, ratio, /", "`a / b`."),
     ("Mod", "Arithmetic", "modulo, remainder, wrap", "`a % b`."),
     ("Neg", "Arithmetic", "negate, minus, flip", "`-x`."),
     ("OneMinus", "Arithmetic", "invert, complement", "`1 - x`."),
@@ -106,7 +125,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     (
         "Saturate",
         "Arithmetic",
-        "clamp 0-1",
+        "clamp01, clamp 0-1, clamp 0 to 1",
         "`x` between 0 and 1.",
     ),
     // Rounding.
@@ -171,7 +190,7 @@ const TABLE: &[(&str, &str, &str, &str)] = &[
     (
         "Sin",
         "Trigonometry",
-        "sine, wave",
+        "sine, wave, sin",
         "The sine of an angle in radians.",
     ),
     (

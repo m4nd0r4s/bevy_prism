@@ -36,7 +36,9 @@ mod target;
 mod unit;
 
 pub use cond::Cond;
-pub use fix::{FixError, enum_flag, node_types, route_through_custom, shader_def_name, type_check};
+pub use fix::{
+    FixError, can_mute, enum_flag, node_types, route_through_custom, shader_def_name, type_check,
+};
 pub use preview::{
     ATLAS_TILES, NodePreview, PREVIEW_LIGHT_DIR, PREVIEW_LIGHT_PARAM, PreviewChain, PreviewKind,
     PreviewState, TILE_PX,
@@ -480,6 +482,27 @@ fn compile_named(graph: &Graph, library: &NodeLibrary, options: &CompileOptions)
         }
         Ok(None) => graph,
         Err(diags) => return failed(diags, None),
+    };
+    // Muted nodes are bypassed (M1): the compiler never sees them, in this graph or in a subgraph.
+    let bypassed;
+    let graph = match fix::bypass_muted(graph, library, &options.store) {
+        Some(g) => {
+            bypassed = g;
+            &bypassed
+        }
+        None => graph,
+    };
+    let bypassed_store = fix::bypass_store(&options.store, library);
+    let options_b;
+    let options = match bypassed_store {
+        Some(store) => {
+            options_b = CompileOptions {
+                store,
+                ..options.clone()
+            };
+            &options_b
+        }
+        None => options,
     };
     let Some((migrated, renames)) = library.migrate(graph) else {
         return compile_graph(graph, library, options);

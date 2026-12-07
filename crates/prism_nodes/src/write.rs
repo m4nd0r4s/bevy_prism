@@ -300,6 +300,9 @@ fn node(n: &Node) -> String {
             s.push_str(&format!(", look: ({})", parts.join(", ")));
         }
     }
+    if n.mute {
+        s.push_str(", mute: true");
+    }
     s.push_str(&format!(", at: {})", pair(n.at)));
     s
 }

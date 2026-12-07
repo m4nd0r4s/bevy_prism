@@ -205,6 +205,9 @@ pub struct NodeMeta {
     pub description: String,
     /// The earlier name of the function in the same module (a sidecar's `renamed_from`).
     pub renamed_from: Option<String>,
+    /// The input a wire dropped on empty canvas connects to when several fit
+    /// (`@node(default_input = "t")`, Godot's `get_default_input_port`; proposal M2).
+    pub default_input: Option<String>,
 }
 
 /// The signature of one library function.

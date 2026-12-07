@@ -522,6 +522,10 @@ pub struct Node {
     /// The choices made for the node's thumbnail (the eye, the size, the shape): editor state,
     /// like `at` (prism-c9z.68).
     pub look: Option<NodeView>,
+    /// **Muted** (bypassed, proposal §4.2 and M1): the compiler replaces the node by the value of
+    /// its first input that converts to its output type, a `Const` by zero. Graph semantics, not
+    /// view state: it changes the generated text and is saved (`mute: true`).
+    pub mute: bool,
     /// Position in the file.
     pub src: Src,
 }
@@ -536,8 +540,15 @@ impl Node {
             inputs: Ports::default(),
             at: (0.0, 0.0),
             look: None,
+            mute: false,
             src: Src::default(),
         }
+    }
+
+    /// Muted (see [`Node::mute`]).
+    pub fn muted(mut self) -> Self {
+        self.mute = true;
+        self
     }
 
     /// With the label `label`.
