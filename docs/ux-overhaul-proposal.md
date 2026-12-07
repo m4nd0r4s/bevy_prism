@@ -1498,8 +1498,31 @@ Added: `tests/golden/apple_m4_pro_metal/ui/canvas_rock_graph_{detail,fit,collaps
 
 ### Gate
 
-GATE_PLACEHOLDER
+The gate ran on the merge of `main` (v0.7.1, the showcase demos, the `GpuInstances` `RenderLayers` fix, the black-thumbnail fix `677b806`, the `gate.sh` fixes) into `ux/v0.8`, one chunk at a time with `scripts/gate.sh --base d65b167 --configs <config> --steps <steps> [--examples ...]`, `CARGO_INCREMENTAL=0`, a cold `target/`:
+
+| Config | Step | Result |
+|---|---|---|
+| none | fmt (48 files since d65b167) | PASS |
+| none | tests | PASS, 176 suites, 1225 tests, 0 failed |
+| none | doctests | PASS, 21 suites, 113 tests |
+| none | clippy | PASS, clean (40 examples) |
+| none | doc | PASS, clean |
+| none | examples (37 runs, in two chunks) | PASS, 37 of 37, including `storm_coast` and `firefly_meadow`, `grass`, `vfx_weather`, `vfx_inspector`, `post_effects` (no flake this time) |
+| inspector | tests | PASS, 184 suites, 1253 tests, 0 failed (`preview_tiles` included, also run alone: 1 passed) |
+| inspector | clippy, doc | PASS, clean (44 examples) |
+| inspector | examples | `material_lab`, `grass`+check, `particle_curves`+check, `vfx_inspector`+check, `graph_basics`+check, `four_styles` PASS; `graph_editor`+check **FLAKY** (see below), PASS after the fix (3 of 3) |
+| 2d | tests | PASS, 182 suites, 1251 tests, 0 failed |
+| 2d | doctests | PASS, 21 suites, 116 tests |
+| 2d | clippy, doc | PASS, clean (43 examples) |
+| 2d | examples | `material2d`, `sprite_game`, `neon_2d` PASS |
+| inspector-2d | tests | PASS, 193 suites, 1287 tests, 0 failed |
+| inspector-2d | clippy | PASS, clean (47 examples) |
+| inspector-2d | examples | `material2d`+check, `vfx_inspector`+check PASS |
+
+`debug`, `debug-area` and `debug-2d` were not run (U6 touches nothing behind `bevy_prism/debug`).
+
+The merge needed no code fix: main's black-thumbnail fix and U6's "a tile is a picture only once drawn" coexist, and `tests/preview_tiles.rs` passes. One flake was fixed: the `graph_editor` check "resting on a port shows its tooltip (real pointer)" failed on 3 of 5 runs under a machine load of about 11 (the tooltip delay is real time and the check ran after a fixed 300 frames; the first run also failed four redo/undo checks, which passed on the re-runs). The check now asks again, up to four times, before it fails (prism-az1.78, closed); after the change `graph_editor` passed 3 of 3.
 
 ### What remains
 
-Every item is a bead under prism-az1 (label `ux`): .73 (U7: radius 8, shadow, shimmer, stale-thumbnail state, glyph shapes), .74 (U8: Surface Output captions, Tidy the authored layouts), .75 (U8: menu entries Rename, Mute, Documentation, Promote constants), .76 (post-v0.8.0: edge auto-pan while dragging), .77 (U12: zoom every frame costs about +1 ms), .78 (U12: the real-window tooltip check is timing-sensitive). Closed by U6: .8, .23, .24, .30, .48, .71.
+Every item is a bead under prism-az1 (label `ux`): .73 (U7: radius 8, shadow, shimmer, stale-thumbnail state, glyph shapes), .74 (U8: Surface Output captions, Tidy the authored layouts), .75 (U8: menu entries Rename, Mute, Documentation, Promote constants), .76 (post-v0.8.0: edge auto-pan while dragging), .77 (U12: zoom every frame costs about +1 ms). Closed by U6: .8, .23, .24, .30, .48, .71, and .78 (the tooltip check polls).
