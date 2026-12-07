@@ -30,8 +30,11 @@
 
 #![warn(missing_docs)]
 
+pub mod buffer_table;
 pub mod command;
+pub mod dag;
 pub mod errors;
+pub mod frame_strip;
 pub mod fuzzy;
 pub mod graph;
 pub mod history;
@@ -39,6 +42,7 @@ pub mod layout;
 pub mod model;
 pub mod pipelines;
 pub mod preview;
+pub mod problem_list;
 mod refresh;
 pub mod standard;
 pub mod texel;

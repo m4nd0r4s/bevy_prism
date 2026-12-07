@@ -690,6 +690,9 @@ pub struct Session {
     pub comments_in_file: bool,
     /// A message for the Save line (what the last save did, the one-time notice).
     pub notice: Option<String>,
+    /// The session is a picture of something else (the GPU dependency graph): no command edits
+    /// it, only the selection moves ([`GraphEditor::open_read_only`]).
+    pub read_only: bool,
     pending: Option<Pending>,
 }
 
@@ -721,6 +724,7 @@ impl Session {
             has_file: false,
             comments_in_file: false,
             notice: None,
+            read_only: false,
             pending: None,
         }
     }
@@ -1181,6 +1185,20 @@ impl GraphEditor {
         self.generation += 1;
     }
 
+    /// Opens `graph` as `path` **read-only**: it is not compiled (it is not a shader), it has no
+    /// file, and [`apply`](Self::apply) rejects every command but the ones that move the
+    /// selection. The Dependencies page draws the GPU graph through this, with the same canvas
+    /// the shader graphs use.
+    pub fn open_read_only(&mut self, path: &str, graph: Graph) {
+        let mut s = Session::new(path, graph);
+        s.read_only = true;
+        s.ok = true;
+        s.has_file = true;
+        self.sessions.insert(path.to_string(), s);
+        self.current = Some(path.to_string());
+        self.generation += 1;
+    }
+
     /// Reads `text` as the graph `path` (a file that exists) and opens it.
     pub fn open_text(&mut self, path: &str, text: &str, env: &EditEnv) -> Result<(), String> {
         match parse(text) {
@@ -1333,6 +1351,22 @@ impl GraphEditor {
 
     /// Runs one command on the current graph.
     pub fn apply(&mut self, cmd: NodesPanelCommand, env: &EditEnv) -> Outcome {
+        use NodesPanelCommand as C;
+        if self.current().is_some_and(|s| s.read_only)
+            && !matches!(
+                cmd,
+                C::Select { .. }
+                    | C::SelectWires { .. }
+                    | C::SelectAll
+                    | C::ClearSelection
+                    | C::SelectGroup { .. }
+                    | C::SelectComment { .. }
+            )
+        {
+            let out = Outcome::Rejected("this graph is read-only".into());
+            self.last = Some(out.clone());
+            return out;
+        }
         let before = self.current().map(|s| s.compiles);
         if let Some(s) = self.current_mut() {
             s.cur_label = command_label(&cmd, &s.graph);

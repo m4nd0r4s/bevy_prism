@@ -4715,6 +4715,7 @@ dependencies = [
  "prism_nodes",
  "prism_shader",
  "prism_test",
+ "serde_json",
 ]
 
 [[package]]
