@@ -1708,7 +1708,7 @@ Every item is a bead under prism-az1 (label `ux`): .92 (post-v0.8.0: note colors
 
 ## Deviations (U8s)
 
-Session U8s "Studio hooks" (bead prism-az1.100, with the bug prism-az1.101): what the Prism Studio's S0 spikes ([`spikes.md`](../../../../../dev/.personal/prism-studio/docs/spikes.md), "Deviations (S0)" of its proposal) found Prism must provide, approved by the author to ship in v0.8.0. Commits on `ux/v0.8`: `2693224` (the page registry), `6518b8a` (editor-asset marker, `PrismPlugins` without the inspector), `fa6d508` (particles honour `RenderLayers`), `4876760` (the preview resize, az1.101), `b5925d6` (the effect tolerance), `4360d47` (`Reflect`), `8a231e9` (docs, CHANGELOG, the hand-check verdicts), `41ab2c5` (clippy), and the commit that carries this section.
+Session U8s "Studio hooks" (bead prism-az1.100, with the bug prism-az1.101): what the Prism Studio's S0 spikes (`spikes.md` of the Studio's repository, "Deviations (S0)" of its proposal) found Prism must provide, approved by the author to ship in v0.8.0. Commits on `ux/v0.8`: `2693224` (the page registry), `6518b8a` (editor-asset marker, `PrismPlugins` without the inspector), `fa6d508` (particles honour `RenderLayers`), `4876760` (the preview resize, az1.101), `b5925d6` (the effect tolerance), `4360d47` (`Reflect`), `8a231e9` (docs, CHANGELOG, the hand-check verdicts), `41ab2c5` (clippy), and the commit that carries this section.
 
 ### What was built
 
