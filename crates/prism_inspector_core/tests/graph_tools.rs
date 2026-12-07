@@ -903,15 +903,17 @@ fn a_node_has_the_controls_its_op_and_inputs_call_for_and_each_edit_is_a_command
             is_final: false
         }
     );
-    // A color constant, with its label control last.
+    // A color constant, with its label control and then the mute switch last.
     let c = node_controls(s, "c", &ins("c"));
     assert!(matches!(c[0].kind, ControlKind::Color { .. }));
     assert_eq!(
         c.last().unwrap().target,
-        ControlTarget::Label { node: "c".into() }
+        ControlTarget::Mute { node: "c".into() }
     );
+    let label = c.iter().rev().nth(1).unwrap();
+    assert_eq!(label.target, ControlTarget::Label { node: "c".into() });
     assert_eq!(
-        c.last().unwrap().kind,
+        label.kind,
         ControlKind::Text {
             value: "tint".into()
         }
