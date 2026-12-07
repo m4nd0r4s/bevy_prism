@@ -598,6 +598,7 @@ pub struct ImageDiff { pub max: u8, pub mean: f32, pub over_2: u32, pub over_8: 
 | `vertex()` vs CPU displacement | `Outliers { threshold: 8, max_fraction: 0.0 }` + `over_2 ≤ 0.01 %` | spike C: 3 px out of 256k with 6/255 |
 | Control (must differ) | `over_8 ≥ 1 %` of the pixels | spike C: 5–6 % |
 | File golden, same machine | `MaxDiff { max: 2, mean: 0.02 }` | |
+| A frame with an **effect**, run against run (`Tolerance::VFX_RUN_TO_RUN`, `Tolerance::with_vfx()`) | `MaxDiff { max: 3, mean: 0.05 }` | the particle pipeline is not bit-deterministic (atomics): Studio spike g, at most 3/255 on a few thousand pixels of 960 by 600; `prism_vfx/tests/renderers.rs` `an_effects_frames_vary_within_the_vfx_tolerance`: at most 1/255 on up to 671 of 65,536 pixels. Per check: the file golden stays `max: 2`. Capture with `capture_target_once` (the stable capture waits for two equal frames, which an effect never gives) |
 | File golden, another adapter | not compared (directory per adapter) | different drivers |
 | WESL library (test kernels vs Rust) | hash/`pcg`/`xxhash`: exact `u32` equality; `color`/`math`: abs error ≤ 1e-5; `noise`/`sdf`: ≤ 1e-4 | CPU reference in `prism_shader/tests/lib_reference.rs` |
 

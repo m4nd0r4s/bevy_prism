@@ -609,6 +609,15 @@ impl GpuTestContext {
         self.capture_stable(target, 2)
     }
 
+    /// One capture of a camera target, as it is now: no wait for the pipelines and no second
+    /// capture to agree with (what [`capture_target`](Self::capture_target) does). For a scene that
+    /// is not bit-deterministic (an effect: two captures of the same state differ by up to
+    /// 3/255, see `Tolerance::VFX_RUN_TO_RUN`), where "two equal captures" never comes; the caller
+    /// has run the frames it wants first.
+    pub fn capture_target_once(&mut self, target: &Handle<Image>) -> Rgba8Image {
+        self.capture(target)
+    }
+
     fn capture(&mut self, target: &Handle<Image>) -> Rgba8Image {
         let slot: Arc<Mutex<Option<Image>>> = Arc::default();
         let sink = slot.clone();

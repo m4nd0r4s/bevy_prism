@@ -928,3 +928,78 @@ fn particles_honour_render_layers(gpu: &mut GpuTestContext) {
     assert_eq!(both, (true, true), "a camera on both layers sees both");
     assert_eq!(zero, (false, false), "a camera on layer 0 sees neither");
 }
+
+/// A scene with an effect, run against run (the S0 spike (g) of the Studio measured at most 3/255
+/// on a few thousand pixels): the particle pipeline is not bit-deterministic, so a check of such a
+/// scene takes `Tolerance::VFX_RUN_TO_RUN` (`with_vfx()`), and the checks of scenes without an
+/// effect keep theirs. The scene is a cloud of overlapping translucent particles that the kernels
+/// compact with atomics each frame, drawn again with time frozen: every frame is "another run" of
+/// the same simulation state.
+#[prism_test]
+fn an_effects_frames_vary_within_the_vfx_tolerance(gpu: &mut GpuTestContext) {
+    use prism_test::{ImageDiff, Tolerance};
+
+    #[derive(ParticleModule, Asset, TypePath, Clone)]
+    #[particles(shader = "vfx/scatter.wesl", capacity = 4096)]
+    struct Scatter {
+        #[param]
+        life: f32,
+    }
+    setup(gpu);
+    gpu.app().add_vfx_module::<Scatter>();
+    let (_, target) = camera(gpu, Vec3::new(0.0, 0.0, 4.0), 0);
+    let mat = std_material(gpu);
+    let module = gpu
+        .world_mut()
+        .resource_mut::<Assets<Scatter>>()
+        .add(Scatter { life: 100.0 });
+    let ty = EmitterType::new("cloud");
+    gpu.world_mut()
+        .resource_mut::<ParticleTypes>()
+        .define(
+            &ty,
+            Emitter::new(module)
+                .capacity(4096)
+                .budget(4096)
+                .spawn(Spawn::burst(3000))
+                .render(ParticleRender::billboard(mat))
+                .with_stats(),
+        )
+        .expect("defines");
+    let set = gpu
+        .world_mut()
+        .resource_mut::<Assets<EmitterSet>>()
+        .add(EmitterSet::single_of(ty));
+    gpu.spawn((VfxPlayer::new(set).with_seed(7), Transform::IDENTITY));
+    gpu.update_until("the cloud", 2400, |w: &mut World| {
+        w.resource::<ParticleDiagnostics>()
+            .get("cloud")
+            .is_some_and(|t| t.alive > 2000)
+    });
+    gpu.app()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    gpu.update_n(8);
+    let first = gpu.capture_target_once(&target);
+    let lit = (0..SIZE)
+        .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+        .filter(|(x, y)| first.pixel(*x, *y)[..3].iter().any(|c| *c > 16))
+        .count();
+    println!("the cloud lights {lit} pixels");
+    assert!(lit > 500, "the cloud is drawn: {lit} pixels");
+    let (mut worst, mut differing) = (0u8, 0u32);
+    for _ in 0..12 {
+        gpu.update_n(2);
+        let next = gpu.capture_target_once(&target);
+        let d = ImageDiff::compute(&first, &next);
+        worst = worst.max(d.max);
+        differing = differing.max(d.over(0));
+        assert!(
+            d.passes(Tolerance::VFX_RUN_TO_RUN),
+            "an effect's frames stay within the effect tolerance: {d}"
+        );
+    }
+    println!(
+        "an effect against itself: at most {worst}/255 on up to {differing} pixels of {}",
+        SIZE * SIZE
+    );
+}

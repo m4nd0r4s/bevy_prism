@@ -174,6 +174,35 @@ impl Tolerance {
     pub const GOLDEN_FILE: Self = Self::MaxDiff { max: 2, mean: 0.02 };
     /// Minimum fraction of pixels with difference `> 8` for a **control** to count as different.
     pub const CONTROL_MIN_FRACTION_OVER_8: f32 = 0.01;
+    /// A frame with an **effect** (the particle pipeline), run against run: the pipeline is not
+    /// bit-deterministic (probably the order of its atomics), so the same scene differs by at most
+    /// 3/255 on a few thousand pixels of a 960 by 600 frame (the Studio's spike g measured 2 to
+    /// 3/255 on 6,000 to 7,000 pixels; `prism_vfx`'s `renderers` test measures it here). Use it for
+    /// the check of a scene that has an effect, and for no other: [`Tolerance::GOLDEN_FILE`] stays
+    /// `max: 2`.
+    pub const VFX_RUN_TO_RUN: Self = Self::MaxDiff { max: 3, mean: 0.05 };
+
+    /// `self`, loosened to the effect tolerance where that is looser: what a check does for a scene
+    /// that has an effect, whatever it would have asked for without one (`Exact` becomes
+    /// [`Tolerance::VFX_RUN_TO_RUN`]; a `MaxDiff` takes the larger of each limit; the outlier
+    /// forms already count noise and stay as they are).
+    pub fn with_vfx(self) -> Self {
+        let Self::MaxDiff {
+            max: vmax,
+            mean: vmean,
+        } = Self::VFX_RUN_TO_RUN
+        else {
+            return self;
+        };
+        match self {
+            Self::Exact => Self::VFX_RUN_TO_RUN,
+            Self::MaxDiff { max, mean } => Self::MaxDiff {
+                max: max.max(vmax),
+                mean: mean.max(vmean),
+            },
+            other => other,
+        }
+    }
 }
 
 /// Result of an image comparison.
@@ -464,6 +493,37 @@ mod tests {
         assert!(!d.passes(Tolerance::Perceptual(0.2)));
         assert!(d.differs());
         assert!(ImageDiff::compute(&a, &a).passes(Tolerance::Exact));
+    }
+
+    #[test]
+    fn the_effect_tolerance_loosens_only_what_is_tighter() {
+        let vfx = Tolerance::VFX_RUN_TO_RUN;
+        assert_eq!(Tolerance::Exact.with_vfx(), vfx);
+        assert_eq!(Tolerance::GOLDEN_FILE.with_vfx(), vfx);
+        // Already looser: kept (the UI goldens and the like are not touched).
+        let loose = Tolerance::MaxDiff { max: 28, mean: 0.6 };
+        assert_eq!(loose.with_vfx(), loose);
+        assert_eq!(
+            Tolerance::MaxDiff { max: 1, mean: 0.5 }.with_vfx(),
+            Tolerance::MaxDiff { max: 3, mean: 0.5 }
+        );
+        assert_eq!(
+            Tolerance::FORWARD_VS_DEFERRED.with_vfx(),
+            Tolerance::FORWARD_VS_DEFERRED
+        );
+        // And the default of the goldens is what it was.
+        assert_eq!(
+            Tolerance::GOLDEN_FILE,
+            Tolerance::MaxDiff { max: 2, mean: 0.02 }
+        );
+        // 3/255 passes the effect tolerance and not the file one.
+        let a = img(&[[10, 10, 10, 255]; 1000]);
+        let mut px = [[10, 10, 10, 255]; 1000];
+        px[0] = [13, 10, 10, 255];
+        let b = img(&px);
+        let d = ImageDiff::compute(&a, &b);
+        assert!(d.passes(vfx));
+        assert!(!d.passes(Tolerance::GOLDEN_FILE));
     }
 
     #[test]
