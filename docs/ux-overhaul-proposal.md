@@ -1705,3 +1705,85 @@ Every item is a bead under prism-az1 (label `ux`): .92 (post-v0.8.0: note colors
 1. A source is pulled next to its first reader by Tidy (shorter wires, a different look from a pure longest-path layout): keep, or keep the sources at the left?
 2. Mute is a checkbox now (.95): acceptable until U12?
 3. A node dragged in or out of a group is a second history step (.96): acceptable for v0.8.0?
+
+## Deviations (U8s)
+
+Session U8s "Studio hooks" (bead prism-az1.100, with the bug prism-az1.101): what the Prism Studio's S0 spikes ([`spikes.md`](../../../../../dev/.personal/prism-studio/docs/spikes.md), "Deviations (S0)" of its proposal) found Prism must provide, approved by the author to ship in v0.8.0. Commits on `ux/v0.8`: `2693224` (the page registry), `6518b8a` (editor-asset marker, `PrismPlugins` without the inspector), `fa6d508` (particles honour `RenderLayers`), `4876760` (the preview resize, az1.101), `b5925d6` (the effect tolerance), `4360d47` (`Reflect`), `8a231e9` (docs, CHANGELOG, the hand-check verdicts), `41ab2c5` (clippy), and the commit that carries this section.
+
+### What was built
+
+- **A page registry in the shell** (`prism_inspector::shell::registry`). `shell::Group` and `Panel` are ids (`&'static str` newtypes) with Prism's variants as associated constants (`Panel::Materials`, `Group::Compute`...), so the ~150 uses in the examples, the tests and the panels compile unchanged. `PageRegistry` (a resource; `Default` registers Prism's six groups and nine pages through the same `add_group` and `add_page` a host calls, so they keep the first six tabs and `Ctrl+1` to `Ctrl+6`), `GroupSpec` (id, title, icon, pillar), `Page` (id, title, sub-tab label, icon, group, shortcut, keywords, body), `RegisterPage` (`App::register_group`, `App::register_page`; `register_group_in` and `register_page_in` for a running world), `PageStatus` (a host's group badge and breadcrumb selection) and `HostPageBody` (the marker on a host page's container). The tab strip, the sub-tab slots (as many as the biggest group), the breadcrumb, `Ctrl+1..9` and `Ctrl+Tab`, the page chords, the palette's `Open panel: ...` and `Group: Page` commands, the skeleton, the three-frame lazy build, the epoch and free-on-close all read the registry. Registering while the inspector is open makes the tab strip again (a stamp of what the shell draws from the registry).
+- **Saved layouts** (`.prism/ui.ron`): keyed by id; Prism's ids are the old titles (`Compute`, `Buffers`, `VFX`, `Errors`, `Problems`...), so a file of the old form loads as it is (the lookup also accepts a title in any case), a name no registered page answers to is ignored and kept in the file, and a host that registers after the layout was read gets its saved page when it registers (`ShellLayout::adopt_sub_tabs`, run when the registry changes). `ShellLayout::sub_tabs` is a map now (a missing group opens on its first page).
+- **`PrismPlugins` without the inspector**: Bevy's `PluginGroupBuilder::disable::<InspectorPlugin>()` already did it; what was missing was proof and words. `bevy_prism/tests/inspector_opt_out.rs` (the group lists and can drop it; without it there is no `InspectorUi`, no messages, `F12` does nothing; the host adds it later; the default still has it) and the guide's "Disabling the inspector".
+- **Editor-owned assets**: `EditorAssets` (a resource of weak ids; `mark`, `add`, `unmark_id`) and `EditorOwned` (a component), in `prism_gpu` (the crate every one of the readers depends on: `prism_vfx` cannot depend on the inspector). The model leaves marked assets out of Materials (Bevy's, typed and dynamic), Textures and Buffers, and `EditorOwned` entities out of the jobs, and `VfxTools` out of the effects. Tests: `inspector_core_leaves_out_what_the_editor_owns`, `an_effect_the_editor_owns_is_not_listed`, `the_materials_page_leaves_out_the_editors_own_materials`.
+- **`Reflect`** on `VfxPlayer`, `ParticleEmitter`, `ParticleCollider`, `ForceField`, `DynamicMaterial3d`, `DynamicMaterial2d`, `DynamicInstance`, `KernelPresetJob`, `GpuInstanceMaterial`, the job components of `prism_compute` (`Dispatch`, `RunEvery`, `RunOnChange`, `RunManual`, `RunOnce`, `Paused`, `PipelinePolicy`, `JobOrder`, `JobStatus`, `JobSeq`, `JobSchedule`, `RerunOnRecovery`, `Quarantined`, `NoPrismViewJobs`, `RunInShadowViews`), `GpuStage`, `GpuLabel`, `GpuOrder`, `DebugWatch`, `CameraShake`, `PostPulseTarget`, `ParticleEffectStats`, `PostWeight`, `ParticleDraw`, `EditorOwned` and the value types they hold (`MatValue`, `Blend`, `ParamValue`, `VfxSource`, `VfxState`, `StopMode`, `VfxPart`, `ColliderShape`, `ForceKind`, `Falloff`, `ParticleLayers`, `Lod`, `InstanceLighting`, `InstanceBlend`); registered in each plugin and (a check that it does not depend on that) auto-registered by Bevy. Test `prisms_public_components_are_in_the_type_registry` walks the registry of a real app: **33 Prism components** in the `inspector` config, each with `ReflectComponent` and fields for a schema.
+- **Particles honour `RenderLayers`**: `InstanceInput.layers` (the owner's `RenderLayers`: `VfxPlayer`, `ParticleEmitter`, `ParticleEffect`); the arena gives a type's draw entity the union of its visible instances' layers (`Arena::instance_layers`) and counts the cameras that render one of them as seeing the type (the per-view culling). Test `particles_honour_render_layers` (two players, four cameras on layers 1, 2, 1+2 and 0): **failed before** (the layer 1 camera saw nothing, the layer 0 camera saw both).
+- **A tolerance for scenes with an effect**: `Tolerance::VFX_RUN_TO_RUN` (`MaxDiff { max: 3, mean: 0.05 }`), `Tolerance::with_vfx()` (loosens only what is tighter) and `GpuTestContext::capture_target_once` (one capture, not "two equal ones", which an effect never gives: the stable capture panicked on the test's cloud). `Tolerance::GOLDEN_FILE` and every other tolerance are untouched.
+- **az1.101, the black preview**: see below.
+
+### Numbers
+
+| Row | Measured |
+|---|---|
+| Prism components in the registry (`inspector` config) | 33 (the test lists them) |
+| An effect's frames against each other (3,000 overlapping translucent particles, 256 by 256, 12 captures) | at most **1/255** on up to **671 of 65,536** pixels (the S0 spike: 3/255 on a few thousand of 960 by 600 under load) |
+| Main preview after the size chip, before the fix | **2.6 %** of the box showed the mesh (52.6 % before the click) |
+| Main preview after the size chip, after the fix | 51.5 %, 54.1 %, 52.6 % (S, M, L); the camera sleeps again after each |
+| Particles on layer 1, before the fix | the layer 1 camera drew nothing (false, false), the layer 0 camera drew both (true, true) |
+
+### The root cause of prism-az1.101
+
+The main preview's picture is an `Image` that a `ViewportNode` shows. Bevy's `update_viewport_render_target_size` calls `images.get_mut(..).resize(..)` whenever the viewport node's `ComputedNode` or `ViewportNode` changes (the size chip, a new node after a rebuild, the zone, the window, the scale). A resized image is **empty** until its camera draws into it again, and the preview's camera is **render on demand**: on for 24 frames after something it knows about changed, off otherwise, and nothing in that list was "the picture was resized". So the picture showed the box's dark fill until a click on it (an orbit, a wake) drew a frame. The fix is `main_preview::wake_on_resize`: a new or re-laid-out viewport node writes `InspectorCommand::PreviewWake`. The test first measured the wrong thing (the box's own fill is also "not black"): it counts the pixels that differ from the background, which is 2.6 % before the fix and about 52 % after.
+
+### What differed from the plan
+
+- **`Panel` and `Group` are not enums any more**: a `match` over a `Panel` needs a `_` arm (the compiler found none in Prism). Removed: `Group::{of, title, icon, pillar, pages, index, shortcut}` and `Panel::{group, index}` (they need the registry: `PageRegistry::{group_of, group_title, group_icon, group_pillar, pages_of, group_index, group_shortcut}`), `PANELS`, `ShellEntities::{group_tabs, pages}` (the pages are `InspectorUi::pages`, a map, cleared with the shell). `Group::ALL` and `Panel::ALL` are now "Prism's own". The one example that used `Group::of` (`shell_check`) reads the registry.
+- **A host page's body is a container and a function** (`Page::body(|world, body| ..)`, called when the page is ready, so a page never opened never builds), not "a builder and sub-pages": sub-pages are pages of the same group. A host's **icon** is one of the embedded font's `Icon`s; a **key** works while the inspector is open; a registered page is append-only (a host cannot hide one of Prism's): bead prism-az1.107.
+- **The registry makes Prism's pages itself** in `PageRegistry::default()`, so whichever of the host and the plugin gets there first, Prism's six groups are the first six. Prism's pages still compute their badge and breadcrumb selection from the model (a match in `Refs`, with the host's `PageStatus` in the other arm), and their list, columns, empty text and `select` row are fields of the registered page.
+- **The plugin opt-out needed no code**; the finding is that `InspectorPlugin` reads `ShaderError`, so a host that adds it alone (the new example) must have `PrismShaderPlugin` first: said in the guide.
+- **`EditorAssets` is in `prism_gpu`**, not in `prism_inspector_core` as the task suggested, because `prism_vfx` (which filters its own effects) cannot depend on the inspector; it is re-exported by `bevy_prism::prelude`.
+- **A type is one draw**: instances of one particle type on different layers are drawn as the union of their layers (a camera of either sees all of them). A per-instance filter needs the layer mask in the draw kernels: prism-az1.104. The layers are the owner's own `RenderLayers`, not inherited.
+- **`Reflect` and what is `reflect(ignore)`**: `VfxPlayer` ignores its typed parameter struct (a trait object) and its pending requests and flags (a player made from a schema starts like a new one); `ParticleEmitter` ignores its `source` (an `Emitter` builder or a shared type named by a `&'static str`), so one made from a schema has `Source::None` and logs one error (prism-az1.106); `DebugWatch` ignores its index function. Not reflected at all, with the reason, in prism-az1.103: the components that hold GPU buffers, trait objects or closures (`GpuInstances`, `GpuMesh`, `InstancedMaterial`, `ComputeJob`, `ComputeSequence`, `GpuConsumer`, `GpuAccesses`, `MaterialConsumer`, `MaterialQuarantine`, `PostQuarantined<T>`, the glTF markers, the readback mirrors, the kernels and the generated `<Type>Instance` components of `#[instance]`, `ParticleEmitterState`, `VfxRuntime`, the deprecated `ParticleEffect`): `FromReflect` would rebuild them empty and broken.
+- **The BRP schema dump is not in the test**: the registry walk asserts what the schema is made from (`ReflectComponent` and the fields), but calling `registry.schema` needs `bevy_remote`, which would pull an HTTP stack and a rebuild of `bevy_dylib` into every test build of the workspace; prism-az1.105.
+- **The VFX tolerance has no checks to loosen**: no Prism check compares an effect's frame with a golden or with another run (the UI goldens carry their own `MaxDiff`, the VFX examples assert counts and brightness). So the **only** check that takes `VFX_RUN_TO_RUN` is the new one that measures it; the preset, `with_vfx()` and `capture_target_once` are what the Studio's goldens (S15) call. The measured noise on this machine's scene is smaller than the S0 spike's (1/255, not 3/255), so the preset keeps the spike's number, the one that was seen.
+- **`InspectorBackend` is a bead only** (prism-az1.102, Studio S7), as the author said.
+
+### Scripted checks changed
+
+None needed a change beyond `shell_check.rs` reading the registry (`Group::of` is gone). `graph_editor`, `graph_basics`, `grass`, `material_lab`, `material2d`, `particle_curves`, `vfx_inspector` and the VFX examples pass as they were. New: `crates/prism_inspector/examples/host_pages.rs` (`HOST_PAGES_CHECK=1` opens both host pages and exits; run by hand, not in the gate: it is an example of the inspector crate).
+
+### Goldens
+
+No golden changed: the shell's goldens (`shell_*`, including `shell_palette`) pass with the registry.
+
+### Gate
+
+`scripts/gate.sh --base 0dbdf16`, in the foreground, one config or step at a time (the machine's load average was 13 to 26 for part of it):
+
+| Config | Step | Result |
+|---|---|---|
+| none | fmt (55 files since 0dbdf16) | PASS |
+| none, inspector, 2d, inspector-2d, debug | clippy | first runs **FAIL** (two `type_complexity` in `prism_vfx`; an example support file still calling `Group::of`), then PASS (40, 44, 43, 47, 40 examples) |
+| none, inspector, 2d | doc | PASS |
+| none, 2d | doctests | PASS (21 suites, 115 and 118 tests) |
+| none | tests | PASS: 185 suites, 1316 tests, 0 failed |
+| inspector | tests | PASS: 193 suites, 1348 tests, 0 failed |
+| 2d | tests | PASS: 191 suites, 1342 tests, 0 failed |
+| inspector-2d | tests | PASS: 202 suites, 1382 tests, 0 failed |
+| debug | tests | PASS: 192 suites, 1343 tests, 0 failed |
+| inspector | examples | `graph_editor`+check (179 s), `graph_basics`+check, `material_lab`, `grass`+check, `particle_curves`+check, `vfx_inspector`+check, `four_styles`: PASS |
+| 2d | examples | `material2d`, `sprite_game`, `neon_2d`: PASS |
+| inspector-2d | examples | `material2d`+check, `vfx_inspector`+check: PASS |
+| none | examples | all 37 (the VFX ones among them: `spell_arena`, `storm_coast`, `dissolve`, `firefly_meadow`, `vfx*`, `swarm`, `particles`): PASS |
+
+No flake showed. `debug-area` and `debug-2d` were not run (nothing of U8s is behind `bevy_prism/area_lights` or the 2d-debug combination).
+
+### What remains
+
+Every item is a bead under prism-az1 (labels `ux,studio`): .102 (post-v0.8.0: the `InspectorBackend`, Local and Remote, Studio S7), .103 (post-v0.8.0: read-only mirrors for the components that hold GPU resources), .104 (post-v0.8.0: a per-instance layer filter for instances of one particle type), .105 (post-v0.8.0: a test of BRP's `registry.schema`), .106 (post-v0.8.0: a `ParticleEmitter` from a schema with a reflectable source), .107 (post-v0.8.0: hiding Prism's pages, custom icons, page keys while closed). prism-az1.100 and .101 are closed.
+
+### Decisions for the author
+
+1. `Panel` and `Group` changed from enums to ids with constants, and a few methods moved to the registry (above): acceptable for the 0.x line, or keep shims (`Group::of` for Prism's pages)?
+2. The VFX tolerance keeps the Studio's 3/255 though the scene measured here shows 1/255: keep the seen number (chosen), or the measured one?
+3. A type is one particle draw, so layers are the union per type (.104 for the real filter): acceptable until split screen needs it?
