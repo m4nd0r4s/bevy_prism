@@ -246,6 +246,8 @@ pub struct NodeCanvas {
     pub cut_hits: BTreeSet<Target>,
     /// "Show data flow": every wire flows, not only the animated ones (§4.3).
     pub flow_all: bool,
+    /// The Surface Outputs whose advanced ports are open (view state, like the folds).
+    pub more: std::collections::HashSet<String>,
     /// The key map in use (`UiPrefs::key_map`, read by the canvas's keys and its menus).
     pub key_map: keymap::KeyMap,
     /// Something asked for a Tidy (the toolbar, the menu, the palette): the canvas sends it with
@@ -607,6 +609,7 @@ pub fn spawn_node_canvas(
         cut: Vec::new(),
         cut_hits: BTreeSet::new(),
         flow_all: false,
+        more: Default::default(),
         key_map: keymap::KeyMap::Prism,
         tidy_request: None,
         straighten_request: false,

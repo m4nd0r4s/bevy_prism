@@ -1159,8 +1159,10 @@ fn group_frames_and_notes_are_hit_selected_moved_and_resized() {
     let before = (r.at("a"), r.at("v"));
     r.drag(title, title + Vec2::new(0.0, 40.0));
     let after = (r.at("a"), r.at("v"));
-    assert_eq!(after.0.1 - before.0.1, 40.0);
-    assert_eq!(after.1.1 - before.1.1, 40.0);
+    // (A guide may pull the group a few units onto a neighbour; the nodes move together.)
+    let d = after.0.1 - before.0.1;
+    assert!((d - 40.0).abs() <= 6.0, "moved {d}");
+    assert_eq!(after.1.1 - before.1.1, d);
     assert_eq!(r.editor().current().unwrap().selection.group, Some(0));
     assert_eq!(
         r.graph().groups[0].nodes,
@@ -1914,7 +1916,8 @@ fn a_title_bar_says_what_the_node_is_and_a_problem_says_what_is_wrong() {
 
 #[test]
 fn smart_guides_pull_a_dragged_node_onto_its_neighbours_and_alt_turns_them_off() {
-    let Some(mut r) = rig("guides", GRAPH) else {
+    // (The Surface Output is far away: its height is not what this test is about.)
+    let Some(mut r) = rig("guides", &GRAPH.replace("at: (640, 0)", "at: (640, 900)")) else {
         return;
     };
     // `c` is at (320, 200), under `b` (320, 0): drag it 3 units left of b's column: the guide

@@ -56,6 +56,8 @@ fn ease(t: f32) -> f32 {
 /// What the canvas remembers of what it spawned.
 #[derive(Default)]
 pub(crate) struct SyncState {
+    /// The viewport has been laid out (its size is real, not the default): a fit waits for it.
+    pub(crate) measured: bool,
     /// A Tidy in flight.
     pub(crate) anim: Option<TidyAnim>,
     /// `(path, revision, library generation, index generation, previews generation)` the layout
@@ -451,8 +453,11 @@ pub(crate) fn sync_canvas(
             // `tests/node_canvas_pointer.rs`, prism-c9z.60: G5 divided by `UiScale` a second time
             // and the canvas believed its viewport smaller than it is).
             let s = cn.size() * cn.inverse_scale_factor;
-            if s.x > 1.0 && s.y > 1.0 && s != c.size {
-                c.size = s;
+            if s.x > 1.0 && s.y > 1.0 {
+                c.sync.measured = true;
+                if s != c.size {
+                    c.size = s;
+                }
             }
         }
         for e in std::mem::take(&mut c.sync.retired) {
@@ -519,7 +524,9 @@ pub(crate) fn sync_canvas(
         let folds_hash = {
             let mut v: Vec<(&String, u8)> = c.folds.iter().map(|(k, f)| (k, *f as u8)).collect();
             v.sort();
-            hash_of(&v)
+            let mut m: Vec<&String> = c.more.iter().collect();
+            m.sort();
+            hash_of(&(v, m))
         };
         // A Tidy in flight: every frame is a layout (the boxes between the old and new places).
         let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
@@ -591,6 +598,7 @@ pub(crate) fn sync_canvas(
                     selected,
                     &look,
                     fold,
+                    c.more.contains(&n.id),
                     &used,
                 ));
             }
@@ -980,7 +988,9 @@ pub(crate) fn sync_canvas(
                 }
             }
         }
+        let sized = c.sync.measured || computed.is_none();
         if c.size.x > 1.0
+            && sized
             && let Some(ids) = c.sync.frame_nodes.take()
         {
             let r = geom::bounds_of(c.boxes.iter().filter(|b| ids.contains(&b.id)), false);
@@ -992,7 +1002,7 @@ pub(crate) fn sync_canvas(
                 c.set_view(z, size * 0.5 - r.center() * z);
             }
         }
-        if c.sync.frame_all && c.size.x > 1.0 {
+        if c.sync.frame_all && c.size.x > 1.0 && sized {
             c.sync.frame_all = false;
             if let Some(r) = geom::bounds_of(c.boxes.iter(), false) {
                 let (z, o) = geom::frame(r, c.size, 40.0, c.max_zoom);

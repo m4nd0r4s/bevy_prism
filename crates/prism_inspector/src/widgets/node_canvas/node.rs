@@ -213,6 +213,12 @@ pub(super) struct NodeInfo {
     pub preview: PreviewInfo,
     pub fold: Fold,
     pub reroute: bool,
+    /// The row of each input (the Surface Output's captions take rows of their own).
+    pub rows_of: Vec<usize>,
+    /// Captions between the rows: row, text, dim.
+    pub captions: Vec<(usize, String, bool)>,
+    /// `+ N more ports` on this row, with the count.
+    pub more: Option<(usize, usize)>,
     /// The width of the labels' column (the inline values start after it).
     pub label_w: f32,
     /// The value of a control, as text, by slot (what a field shows while the node is not hot).
@@ -442,6 +448,114 @@ pub(crate) fn category_of(op: &Op, lib: &prism_nodes::NodeLibrary) -> Category {
     }
 }
 
+/// How the Surface Output lays its ports out (§4.2): the **Surface** ports under a caption, the
+/// **Features** ports of the features the graph turned on (a caption that says `OFF` otherwise),
+/// and the rest, **Advanced**, behind `+ N more ports`. A port with a wire is always shown.
+struct SurfacePlan {
+    /// The kept ports: indices into the visible inputs.
+    ports: Vec<usize>,
+    /// The row of each kept port.
+    rows_of: Vec<usize>,
+    /// Captions: row, text, dim.
+    captions: Vec<(usize, String, bool)>,
+    /// The `+ N more ports` row and the count.
+    more: Option<(usize, usize)>,
+    /// Rows in all.
+    rows: usize,
+}
+
+const SURFACE_PORTS: [&str; 7] = [
+    "base_color",
+    "normal",
+    "metallic",
+    "roughness",
+    "emissive",
+    "occlusion",
+    "alpha",
+];
+
+fn surface_plan(ins: &[&InPort], s: &Session, node: &GNode, open: bool) -> SurfacePlan {
+    let wired = |name: &str| node.inputs.get(name).is_some();
+    let features = &s.graph.settings.features;
+    let mut plan = SurfacePlan {
+        ports: Vec::new(),
+        rows_of: Vec::new(),
+        captions: Vec::new(),
+        more: None,
+        rows: 0,
+    };
+    let mut row = 0usize;
+    let take = |plan: &mut SurfacePlan, i: usize, row: &mut usize| {
+        plan.ports.push(i);
+        plan.rows_of.push(*row);
+        *row += 1;
+    };
+    // Surface.
+    plan.captions.push((row, "SURFACE".into(), false));
+    row += 1;
+    for name in SURFACE_PORTS {
+        if let Some(i) = ins.iter().position(|p| p.name == name) {
+            take(&mut plan, i, &mut row);
+        }
+    }
+    // Features: the ports of the features that are on, or wired.
+    let feature_of = |name: &str| prism_nodes::Features::for_port(name);
+    let on = |name: &str| feature_of(name).is_some_and(|f| features.has(f));
+    let any_on = !features.names().is_empty();
+    plan.captions.push((
+        row,
+        if any_on {
+            "FEATURES".into()
+        } else {
+            "FEATURES \u{b7} OFF".into()
+        },
+        !any_on,
+    ));
+    row += 1;
+    for (i, p) in ins.iter().enumerate() {
+        if feature_of(&p.name).is_some() && (on(&p.name) || wired(&p.name)) {
+            take(&mut plan, i, &mut row);
+        }
+    }
+    // Advanced: everything else, behind "+ N more ports" (a wired one is always shown).
+    let rest: Vec<usize> = ins
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !SURFACE_PORTS.contains(&p.name.as_str()) && feature_of(&p.name).is_none())
+        .map(|(i, _)| i)
+        .collect();
+    let hidden: Vec<usize> = ins
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            feature_of(&p.name).is_some()
+                && !on(&p.name)
+                && !wired(&p.name)
+                && !plan.ports.contains(i)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let shown_rest: Vec<usize> = rest
+        .iter()
+        .copied()
+        .filter(|&i| open || wired(&ins[i].name))
+        .collect();
+    if !shown_rest.is_empty() {
+        plan.captions.push((row, "ADVANCED".into(), false));
+        row += 1;
+        for i in shown_rest.iter().copied() {
+            take(&mut plan, i, &mut row);
+        }
+    }
+    let more = rest.len() - shown_rest.len() + hidden.len();
+    if more > 0 && !open {
+        plan.more = Some((row, more));
+        row += 1;
+    }
+    plan.rows = row;
+    plan
+}
+
 /// The layout and the visuals' data of one node. `used` holds the outputs that have a wire
 /// (`(node, port)`, the port empty for the first), for the fold to connected ports only.
 #[allow(clippy::too_many_arguments)]
@@ -454,6 +568,7 @@ pub(super) fn describe(
     selected: bool,
     look: &NodeLook,
     fold: Fold,
+    more: bool,
     used: &std::collections::HashSet<(String, String)>,
 ) -> (NodeBox, NodeInfo) {
     let reroute = matches!(node.op, Op::Reroute);
@@ -472,7 +587,32 @@ pub(super) fn describe(
         .enumerate()
         .filter(|(i, o)| fold != Fold::Connected || out_used(*i, &o.name))
         .collect();
-    let rows = visible_in.len().max(visible_out.len());
+    // The Surface Output groups its ports under captions (§4.2); the others list theirs.
+    let plan = (matches!(node.op, Op::SurfaceOutput) && fold == Fold::Full)
+        .then(|| surface_plan(&visible_in, s, node, more));
+    let (visible_in, rows_of, captions, more_row, plan_rows): (
+        Vec<&InPort>,
+        Vec<usize>,
+        Vec<(usize, String, bool)>,
+        Option<(usize, usize)>,
+        usize,
+    ) = match plan {
+        Some(p) => (
+            p.ports.iter().map(|&i| visible_in[i]).collect(),
+            p.rows_of,
+            p.captions,
+            p.more,
+            p.rows,
+        ),
+        None => (
+            visible_in.clone(),
+            (0..visible_in.len()).collect(),
+            Vec::new(),
+            None,
+            visible_in.len(),
+        ),
+    };
+    let rows = plan_rows.max(visible_out.len());
     let full = fold == Fold::Full;
     // The controls the box has room for: a number or a color on the row of its input, the value
     // of a `Const` on the first row (a vector under the ports), the mask, the condition and the
@@ -549,6 +689,7 @@ pub(super) fn describe(
         )),
         fold,
         reroute,
+        more_y: more_row.map(|(r, _)| geom::HEADER_H + geom::TOP_PAD + r as f32 * geom::ROW_H),
     };
     let centre = Vec2::splat(geom::REROUTE_SIZE * 0.5);
     let mut info_in = Vec::new();
@@ -588,7 +729,7 @@ pub(super) fn describe(
         let at = if reroute {
             centre
         } else {
-            Vec2::new(0.0, geom::row_y(i))
+            Vec2::new(0.0, geom::row_y(rows_of.get(i).copied().unwrap_or(i)))
         };
         b.inputs.push(PortView {
             name: p.name.clone(),
@@ -697,6 +838,9 @@ pub(super) fn describe(
         preview,
         fold,
         reroute,
+        rows_of,
+        captions,
+        more: more_row,
         label_w,
         pill,
     };
@@ -783,7 +927,7 @@ pub(super) fn field_rect(slot: Slot, kind: &FieldKind, info: &NodeInfo) -> Rect 
             };
             (
                 col,
-                geom::row_y(i) - geom::ROW_H * 0.5,
+                geom::row_y(info.rows_of.get(i).copied().unwrap_or(i)) - geom::ROW_H * 0.5,
                 want.min(NODE_W - col - 10.0).max(24.0),
             )
         }
@@ -1298,14 +1442,23 @@ pub(super) fn spawn_node(
     let dim = theme.color(&token::NODE_LABEL);
     // The names of the inputs, one line per row: one entity for all of them.
     if info.fold != Fold::Title && !info.inputs.is_empty() {
+        // One line per row: the captions' rows are blank here (they have their own text).
+        let total = info
+            .rows_of
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, |m| m + 1)
+            .max(info.inputs.len());
+        let mut lines: Vec<&str> = vec![""; total];
+        for (i, r) in info.inputs.iter().enumerate() {
+            let row = info.rows_of.get(i).copied().unwrap_or(i);
+            if row < lines.len() {
+                lines[row] = r.name.as_str();
+            }
+        }
         commands.spawn((
-            Text::new(
-                info.inputs
-                    .iter()
-                    .map(|r| r.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+            Text::new(lines.join("\n")),
             font(theme, TextRole::Small),
             LineHeight::Px(geom::ROW_H),
             TextColor(dim),
@@ -1356,7 +1509,7 @@ pub(super) fn spawn_node(
             true,
             PortShape::of(r.ty),
             r.ty,
-            Vec2::new(0.0, geom::row_y(i)),
+            Vec2::new(0.0, geom::row_y(info.rows_of.get(i).copied().unwrap_or(i))),
             r.required,
             bad,
         );
@@ -1375,6 +1528,47 @@ pub(super) fn spawn_node(
             false,
             false,
         );
+    }
+    // The Surface Output's captions and its "+ N more ports" row.
+    for (row, text, dim) in &info.captions {
+        commands.spawn((
+            Text::new(text.clone()),
+            font(theme, TextRole::Caption),
+            LineHeight::Px(geom::ROW_H),
+            TextColor(theme.color(if *dim {
+                token::TEXT_DISABLED
+            } else {
+                token::TEXT_TERTIARY
+            })),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            abs(
+                LABEL_X,
+                geom::HEADER_H + geom::TOP_PAD + *row as f32 * geom::ROW_H - BORDER,
+            ),
+            Pickable::IGNORE,
+            ChildOf(root),
+        ));
+    }
+    if let Some((row, n)) = info.more {
+        commands.spawn((
+            Text::new(format!("+ {n} more ports")),
+            font(theme, TextRole::Caption),
+            LineHeight::Px(geom::ROW_H),
+            TextColor(theme.color(&token::TEXT_TERTIARY)),
+            TextLayout {
+                linebreak: LineBreak::NoWrap,
+                ..default()
+            },
+            abs(
+                LABEL_X,
+                geom::HEADER_H + geom::TOP_PAD + row as f32 * geom::ROW_H - BORDER,
+            ),
+            Pickable::IGNORE,
+            ChildOf(root),
+        ));
     }
     // The fields: live controls on a hot node, a text on a rounded field otherwise.
     spawn_fields(commands, theme, root, b, info, hot);
@@ -1562,9 +1756,10 @@ fn spawn_fields(
             continue;
         };
         let w = (text_w(txt, 11.0, true) + 14.0).clamp(28.0, NODE_W - col - 10.0);
+        let ry = geom::row_y(info.rows_of.get(i).copied().unwrap_or(i));
         let rect = Rect::from_corners(
-            Vec2::new(col, geom::row_y(i) - geom::ROW_H * 0.5),
-            Vec2::new(col + w, geom::row_y(i) + geom::ROW_H * 0.5),
+            Vec2::new(col, ry - geom::ROW_H * 0.5),
+            Vec2::new(col + w, ry + geom::ROW_H * 0.5),
         );
         commands.spawn((
             Text::new(txt.clone()),

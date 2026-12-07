@@ -245,6 +245,18 @@ pub(super) fn on_click(
                 c.press = None;
                 return;
             }
+            // A click on the Surface Output's "+ N more ports" row opens the advanced ports.
+            if let Hit::Node(n) = hit_at(&c, view)
+                && let Some(my) = c.boxes[n].more_y
+            {
+                let local = c.to_canvas(view).y - c.boxes[n].pos.y;
+                if local >= my && local < my + geom::ROW_H {
+                    let id = c.boxes[n].id.clone();
+                    c.more.insert(id);
+                    c.press = None;
+                    return;
+                }
+            }
             // A double click edits where it lands: a node's title is renamed (a subgraph node is
             // entered), a group's title and a note's text are edited in place.
             if ev.count >= 2 {
@@ -854,10 +866,14 @@ pub(super) fn on_drag_end(
         Gesture::Move { primary, start } => {
             let (nodes, _) = moved(&c, &primary, &start, ev.distance / s, !alt(&keys));
             c.guides.clear();
+            let members = membership_changes(&c, &nodes);
             out.write(NodesPanelCommand::Move {
                 nodes,
                 is_final: true,
             });
+            for m in members {
+                out.write(m);
+            }
         }
         Gesture::Pan => {
             // Released while moving: carry on for about 140 ms (the OS's own momentum is the only
@@ -1381,6 +1397,64 @@ fn run_actions(
             Action::Shortcuts => c.shortcuts_open = !c.shortcuts_open,
         }
     }
+}
+
+/// What dropping `moved` (the nodes of a drag, at their final places) does to the groups
+/// (§4.7): a node dragged out of its group's frame leaves the group, one dropped inside another
+/// group's frame joins it. A drag of a whole group (its title bar) changes nothing.
+fn membership_changes(c: &NodeCanvas, moved: &[(String, (f32, f32))]) -> Vec<NodesPanelCommand> {
+    let ids: Vec<&String> = moved.iter().map(|(id, _)| id).collect();
+    // The frame a group would have without the nodes being dragged.
+    let frame_without = |g: &super::GroupFrame| {
+        let rest: Vec<String> = g
+            .members
+            .iter()
+            .filter(|m| !ids.contains(m))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
+            None
+        } else {
+            geom::group_rect(&c.boxes, &rest, false)
+        }
+    };
+    if c.groups
+        .iter()
+        .any(|g| g.members.len() == ids.len() && g.members.iter().all(|m| ids.contains(&m)))
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (id, (x, y)) in moved {
+        let Some(b) = c.node_box(id) else { continue };
+        let center = Vec2::new(*x, *y) + b.size * 0.5;
+        let own = c.groups.iter().find(|g| g.members.contains(id));
+        let mut left = false;
+        if let Some(g) = own
+            && let Some(frame) = frame_without(g)
+            && !frame.contains(center)
+        {
+            left = true;
+            out.push(NodesPanelCommand::SetGroupMembers {
+                index: g.index,
+                add: Vec::new(),
+                remove: vec![id.clone()],
+            });
+        }
+        if own.is_none() || left {
+            let target = c.groups.iter().find(|g| {
+                !g.members.contains(id) && frame_without(g).is_some_and(|f| f.contains(center))
+            });
+            if let Some(g) = target {
+                out.push(NodesPanelCommand::SetGroupMembers {
+                    index: g.index,
+                    add: vec![id.clone()],
+                    remove: Vec::new(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Sends the Tidy and Straighten the keys, the menu, the toolbar or the palette asked for (the

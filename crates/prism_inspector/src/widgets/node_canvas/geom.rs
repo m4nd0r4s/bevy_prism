@@ -177,6 +177,9 @@ pub struct NodeBox {
     pub fold: Fold,
     /// A reroute: a dot, no title bar; its two ports are on the dot's left and right.
     pub reroute: bool,
+    /// The Surface Output's `+ N more ports` row: its top, relative to the node (a click on it
+    /// opens the advanced ports).
+    pub more_y: Option<f32>,
 }
 
 /// The height of a node with `rows` port rows (`collapsed`: the title bar only).
@@ -685,6 +688,7 @@ mod tests {
             chevron: None,
             fold: Fold::Full,
             reroute: false,
+            more_y: None,
         }
     }
 

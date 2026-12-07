@@ -140,9 +140,7 @@ pub(super) fn spawn(commands: &mut Commands, t: &InspectorFonts, viewport: Entit
     // ---- the documentation popup ------------------------------------------------------------
     let docs_root = commands
         .spawn((
-            Node {
-                ..card_node(440.0)
-            },
+            Node { ..card_node(440.0) },
             BackgroundColor(t.color(token::SURFACE_FLOAT)),
             BorderColor::all(t.color(token::BORDER_STRONG)),
             BoxShadow::new(
@@ -201,7 +199,12 @@ pub(super) fn spawn(commands: &mut Commands, t: &InspectorFonts, viewport: Entit
         .id();
     let docs_chip_text = commands
         .spawn((
-            label(t, "", TextRole::CaptionStrong, t.color(token::TEXT_SECONDARY)),
+            label(
+                t,
+                "",
+                TextRole::CaptionStrong,
+                t.color(token::TEXT_SECONDARY),
+            ),
             ChildOf(docs_chip),
         ))
         .id();
@@ -302,9 +305,7 @@ pub(super) fn spawn(commands: &mut Commands, t: &InspectorFonts, viewport: Entit
     // ---- the shortcuts overlay ----------------------------------------------------------------
     let keys_root = commands
         .spawn((
-            Node {
-                ..card_node(560.0)
-            },
+            Node { ..card_node(560.0) },
             BackgroundColor(t.color(token::SURFACE_FLOAT)),
             BorderColor::all(t.color(token::BORDER_STRONG)),
             BoxShadow::new(
