@@ -28,9 +28,10 @@ use prism_inspector_core::{InspectorCommand, UndoScope};
 
 use super::geom::{self, Fold, Hit};
 use super::hover::{self, MenuTarget};
+use super::keymap::{self, Action, Chord};
 use super::minimap::MinimapMode;
 use super::palette::{Palette, PaletteRequest};
-use super::{Gesture, Hover, NodeCanvas, Press};
+use super::{Gesture, Hover, NodeCanvas, Press, RenameTarget};
 use crate::theme::PrismTheme;
 use crate::widgets::editing::{command_down, shift_down};
 
@@ -1067,7 +1068,26 @@ pub(crate) fn canvas_keys(
                 open_palette(&c, &mut palettes);
             }
         }
-        if keys.just_pressed(KeyCode::Tab) && !cmd && !ctrl {
+        // The keys the key map names (Space is the palette's tap, above; it must not act on the
+        // press, a Space held and dragged pans).
+        let alt_down = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+        let map = c.key_map;
+        let actions: Vec<Action> = keys
+            .get_just_pressed()
+            .filter(|k| **k != KeyCode::Space)
+            .filter_map(|k| {
+                keymap::action_for(
+                    map,
+                    Chord {
+                        key: *k,
+                        cmd,
+                        shift,
+                        alt: alt_down,
+                    },
+                )
+            })
+            .collect();
+        if actions.contains(&Action::AddNode) {
             open_palette(&c, &mut palettes);
         }
         let Some(session) = editor.current() else {
@@ -1109,98 +1129,30 @@ pub(crate) fn canvas_keys(
                     at: Some((geom::snap(p.x), geom::snap(p.y))),
                 });
             }
-            if keys.just_pressed(KeyCode::KeyD) {
-                out.write(NodesPanelCommand::Duplicate);
-            }
-            if keys.just_pressed(KeyCode::KeyG) && !session.selection.nodes.is_empty() {
-                out.write(NodesPanelCommand::Group {
-                    nodes: session.selection.nodes.iter().cloned().collect(),
-                    title: "Group".into(),
-                });
-            }
-            if keys.just_pressed(KeyCode::KeyS) {
+            if keys.just_pressed(KeyCode::KeyS) && !shift {
                 out.write(NodesPanelCommand::Save);
+            }
+            if !actions.is_empty() {
+                run_actions(
+                    &mut c,
+                    session,
+                    &actions,
+                    &mut out,
+                    &mut preview_out,
+                    previews.as_deref(),
+                );
             }
             continue;
         }
-        if keys.just_pressed(KeyCode::KeyN) {
-            // A sticky note at the pointer.
-            let p = c.to_canvas(c.pointer);
-            out.write(NodesPanelCommand::AddComment {
-                at: (geom::snap(p.x), geom::snap(p.y)),
-                size: (200.0, 96.0),
-                text: "Note".into(),
-            });
-        }
-        if keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace) {
-            let sel = &session.selection;
-            if let Some(i) = sel.comment {
-                out.write(NodesPanelCommand::DeleteComment { index: i });
-            } else if let Some(i) = sel.group {
-                out.write(NodesPanelCommand::Ungroup { index: i });
-            } else if !sel.is_empty() {
-                out.write(NodesPanelCommand::Delete {
-                    nodes: sel.nodes.iter().cloned().collect(),
-                    wires: sel.wires.iter().cloned().collect(),
-                });
-            }
-        }
-        // `H` folds the selected nodes one step (to the connected ports, then the title bar, then
-        // open again), by the first one's state.
-        if keys.just_pressed(KeyCode::KeyH) && !session.selection.nodes.is_empty() {
-            let first = session
-                .selection
-                .nodes
-                .iter()
-                .next()
-                .cloned()
-                .unwrap_or_default();
-            let next = c.folds.get(&first).copied().unwrap_or_default().next();
-            for n in session.selection.nodes.iter() {
-                if next == Fold::Full {
-                    c.folds.remove(n);
-                } else {
-                    c.folds.insert(n.clone(), next);
-                }
-            }
-        }
-        // `P` shows or hides the pictures of the selected nodes.
-        if keys.just_pressed(KeyCode::KeyP)
-            && let Some(p) = previews.as_deref()
-        {
-            for id in session.selection.nodes.iter() {
-                if let Some(n) = session.graph.node(id) {
-                    preview_out.write(PreviewCommand::SetNodeVisible {
-                        path: session.path.clone(),
-                        node: id.clone(),
-                        visible: !p.eye(&session.path, &session.graph, n),
-                    });
-                }
-            }
-        }
-        let collapsed = false;
-        if keys.just_pressed(KeyCode::KeyF) {
-            let selected = session.selection.nodes.clone();
-            let r = if selected.is_empty() {
-                geom::bounds_of(c.boxes.iter(), collapsed)
-            } else {
-                geom::bounds_of(
-                    c.boxes.iter().filter(|b| selected.contains(&b.id)),
-                    collapsed,
-                )
-            };
-            if let Some(r) = r {
-                let (z, o) = geom::frame(r, c.size, 60.0, c.max_zoom);
-                c.set_view(z, o);
-                c.motion.stop();
-            }
-        }
-        if (keys.just_pressed(KeyCode::KeyA) || keys.just_pressed(KeyCode::Home))
-            && let Some(r) = geom::bounds_of(c.boxes.iter(), collapsed)
-        {
-            let (z, o) = geom::frame(r, c.size, 40.0, c.max_zoom);
-            c.set_view(z, o);
-            c.motion.stop();
+        if !actions.is_empty() {
+            run_actions(
+                &mut c,
+                session,
+                &actions,
+                &mut out,
+                &mut preview_out,
+                previews.as_deref(),
+            );
         }
         // `+`, `-` and `0` zoom around the center of the view; the arrows pan 64 px (`Shift`: 256).
         let center = c.size * 0.5;
@@ -1237,6 +1189,162 @@ pub(crate) fn canvas_keys(
                 c.motion.stop();
                 c.offset += dir * step;
             }
+        }
+    }
+}
+
+/// Does what the key map's actions ask for, on the selection of `session`.
+fn run_actions(
+    c: &mut NodeCanvas,
+    session: &prism_inspector_core::graph::Session,
+    actions: &[Action],
+    out: &mut MessageWriter<NodesPanelCommand>,
+    preview_out: &mut MessageWriter<PreviewCommand>,
+    previews: Option<&GraphPreviews>,
+) {
+    let sel = &session.selection;
+    for a in actions {
+        match a {
+            Action::AddNode => {}
+            Action::Duplicate => {
+                out.write(NodesPanelCommand::Duplicate);
+            }
+            Action::Group => {
+                if !sel.nodes.is_empty() {
+                    out.write(NodesPanelCommand::Group {
+                        nodes: sel.nodes.iter().cloned().collect(),
+                        title: "Group".into(),
+                    });
+                }
+            }
+            Action::Ungroup => {
+                let index = sel.group.or_else(|| {
+                    let first = sel.nodes.iter().next()?;
+                    session
+                        .graph
+                        .groups
+                        .iter()
+                        .position(|g| g.nodes.contains(first))
+                });
+                if let Some(index) = index {
+                    out.write(NodesPanelCommand::Ungroup { index });
+                }
+            }
+            Action::Note => {
+                // A sticky note at the pointer.
+                let p = c.to_canvas(c.pointer);
+                out.write(NodesPanelCommand::AddComment {
+                    at: (geom::snap(p.x), geom::snap(p.y)),
+                    size: (200.0, 96.0),
+                    text: "Note".into(),
+                });
+            }
+            Action::Delete => {
+                if let Some(i) = sel.comment {
+                    out.write(NodesPanelCommand::DeleteComment { index: i });
+                } else if let Some(i) = sel.group {
+                    out.write(NodesPanelCommand::Ungroup { index: i });
+                } else if !sel.is_empty() {
+                    out.write(NodesPanelCommand::Delete {
+                        nodes: sel.nodes.iter().cloned().collect(),
+                        wires: sel.wires.iter().cloned().collect(),
+                    });
+                }
+            }
+            Action::Mute => {
+                if !sel.nodes.is_empty() {
+                    let all_muted = sel
+                        .nodes
+                        .iter()
+                        .all(|n| session.graph.node(n).is_some_and(|n| n.mute));
+                    out.write(NodesPanelCommand::SetMute {
+                        nodes: sel.nodes.iter().cloned().collect(),
+                        mute: !all_muted,
+                    });
+                }
+            }
+            // `H` folds the selected nodes one step (to the connected ports, then the title bar,
+            // then open again), by the first one's state.
+            Action::Fold => {
+                if let Some(first) = sel.nodes.iter().next().cloned() {
+                    let next = c.folds.get(&first).copied().unwrap_or_default().next();
+                    for n in sel.nodes.iter() {
+                        if next == Fold::Full {
+                            c.folds.remove(n);
+                        } else {
+                            c.folds.insert(n.clone(), next);
+                        }
+                    }
+                }
+            }
+            // `P` shows or hides the pictures of the selected nodes.
+            Action::TogglePreview => {
+                if let Some(p) = previews {
+                    for id in sel.nodes.iter() {
+                        if let Some(n) = session.graph.node(id) {
+                            preview_out.write(PreviewCommand::SetNodeVisible {
+                                path: session.path.clone(),
+                                node: id.clone(),
+                                visible: !p.eye(&session.path, &session.graph, n),
+                            });
+                        }
+                    }
+                }
+            }
+            Action::FrameSelection => {
+                let r = if sel.nodes.is_empty() {
+                    geom::bounds_of(c.boxes.iter(), false)
+                } else {
+                    geom::bounds_of(c.boxes.iter().filter(|b| sel.nodes.contains(&b.id)), false)
+                };
+                if let Some(r) = r {
+                    let (z, o) = geom::frame(r, c.size, 60.0, c.max_zoom);
+                    c.set_view(z, o);
+                    c.motion.stop();
+                }
+            }
+            Action::FrameAll => {
+                if let Some(r) = geom::bounds_of(c.boxes.iter(), false) {
+                    let (z, o) = geom::frame(r, c.size, 40.0, c.max_zoom);
+                    c.set_view(z, o);
+                    c.motion.stop();
+                }
+            }
+            Action::Tidy => c.tidy_request = Some(sel.nodes.len() >= 2),
+            Action::Straighten => c.straighten_request = true,
+            Action::Rename => {
+                c.rename_request = sel
+                    .comment
+                    .map(RenameTarget::Note)
+                    .or(sel.group.map(RenameTarget::Group))
+                    .or_else(|| sel.nodes.iter().next().cloned().map(RenameTarget::Node));
+            }
+            Action::Docs => c.docs_request = sel.nodes.iter().next().cloned(),
+            Action::Shortcuts => c.shortcuts_open = !c.shortcuts_open,
+        }
+    }
+}
+
+/// Sends the Tidy and Straighten the keys, the menu, the toolbar or the palette asked for (the
+/// canvas adds the sizes of its boxes and starts the animation).
+pub(crate) fn canvas_requests(
+    editor: Res<GraphEditor>,
+    mut canvases: Query<&mut NodeCanvas>,
+    mut out: MessageWriter<NodesPanelCommand>,
+) {
+    for mut c in &mut canvases {
+        let Some(session) = editor.current() else {
+            c.tidy_request = None;
+            c.straighten_request = false;
+            continue;
+        };
+        if let Some(only) = c.tidy_request.take() {
+            let rev = session.revision;
+            out.write(c.tidy_command(only, rev));
+        }
+        if std::mem::take(&mut c.straighten_request) {
+            let rev = session.revision;
+            out.write(c.straighten_command(rev));
         }
     }
 }

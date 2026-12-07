@@ -29,9 +29,35 @@ use crate::theme::{PrismTheme, TextRole, token};
 /// How many animated wires flow at once (§4.3); the rest draw dashed and still.
 pub const MAX_FLOWING: usize = 120;
 
+/// How long Tidy takes to move the nodes (§4.1), UI only: the model changes at once.
+pub const TIDY_SECS: f32 = 0.22;
+
+/// A Tidy (or Straighten) in flight: where the boxes were. The model has the new positions from
+/// the first frame; the canvas draws the boxes between the two, so the move is one undo step and
+/// the animation touches only `left` and `top`.
+pub(crate) struct TidyAnim {
+    /// The positions before the command, by node.
+    pub from: HashMap<String, Vec2>,
+    /// The session's revision when it was asked for (the command has run when it changes).
+    pub rev0: u64,
+    /// The real time the move began.
+    pub t0: Option<f32>,
+    /// Frames spent waiting for the command (it may have moved nothing).
+    pub waited: u32,
+    /// Frames drawn (part of the layout key, so each one is a new layout).
+    pub tick: u64,
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
 /// What the canvas remembers of what it spawned.
 #[derive(Default)]
 pub(crate) struct SyncState {
+    /// A Tidy in flight.
+    pub(crate) anim: Option<TidyAnim>,
     /// `(path, revision, library generation, index generation, previews generation)` the layout
     /// was built for.
     built: Option<(String, u64, u64, u64, u64)>,
@@ -390,6 +416,7 @@ pub(crate) fn sync_canvas(
     mut materials: ResMut<Assets<WireMaterial>>,
     previews: Option<Res<GraphPreviews>>,
     mut saved: ResMut<CanvasViews>,
+    time: Option<Res<Time<Real>>>,
 ) {
     let Some(theme) = theme else { return };
     let fonts = &*theme;
@@ -472,12 +499,34 @@ pub(crate) fn sync_canvas(
             v.sort();
             hash_of(&v)
         };
+        // A Tidy in flight: every frame is a layout (the boxes between the old and new places).
+        let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs());
+        let mut anim_t: Option<f32> = None;
+        let mut anim_tick = 0u64;
+        if let Some(a) = c.sync.anim.as_mut() {
+            if session.revision != a.rev0 {
+                let t0 = *a.t0.get_or_insert(now);
+                let t = (now - t0) / TIDY_SECS;
+                if t >= 1.0 || theme.reduce_motion {
+                    c.sync.anim = None;
+                } else {
+                    a.tick += 1;
+                    anim_tick = a.tick;
+                    anim_t = Some(ease(t));
+                }
+            } else {
+                a.waited += 1;
+                if a.waited > 6 {
+                    c.sync.anim = None;
+                }
+            }
+        }
         let key = (
             session.path.clone(),
             session.revision,
             lib_gen,
             idx_gen,
-            prev_gen ^ folds_hash,
+            prev_gen ^ folds_hash ^ (anim_tick << 40),
         );
         let collapsed = c.collapsed();
         let rebuilt = c.sync.built.as_ref() != Some(&key);
@@ -578,6 +627,13 @@ pub(crate) fn sync_canvas(
                     .infos
                     .insert(b.id.clone(), InfoEntry { info, sig, values });
                 boxes.push(b);
+            }
+            if let (Some(t), Some(a)) = (anim_t, c.sync.anim.as_ref()) {
+                for b in &mut boxes {
+                    if let Some(from) = a.from.get(&b.id) {
+                        b.pos = from.lerp(b.pos, t);
+                    }
+                }
             }
             c.boxes = boxes;
             c.wire_list = wire_list;
@@ -695,7 +751,12 @@ pub(crate) fn sync_canvas(
             }
         }
         // Group frames and sticky notes: derived from the graph, redrawn when it changes.
-        let fkey = (session.path.clone(), session.revision, collapsed, lib_gen);
+        let fkey = (
+            session.path.clone(),
+            session.revision,
+            collapsed,
+            lib_gen ^ (anim_tick << 40),
+        );
         if c.sync.frames_key.as_ref() != Some(&fkey) {
             c.sync.frames_key = Some(fkey);
             for e in std::mem::take(&mut c.sync.frames) {

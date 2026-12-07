@@ -17,8 +17,9 @@ use prism_inspector_core::graph::{
 use prism_nodes::edit::{Accepts, short_ty};
 
 use super::geom::{self, Fold, Hit};
+use super::keymap::{self, Action};
 use super::palette::{Palette, PaletteRequest};
-use super::{Hover, NodeCanvas};
+use super::{Hover, NodeCanvas, RenameTarget};
 use crate::fonts::Icon;
 use crate::panels::nodes::NodesUiCommand;
 use crate::widgets::kit::{
@@ -373,6 +374,10 @@ fn menu_items(c: &NodeCanvas, editor: &GraphEditor, target: &MenuTarget) -> Vec<
                 .disabled_if(selection == 0)
                 .into(),
             sep.clone(),
+            entry("tidy", "Tidy")
+                .icon(Icon::Grid)
+                .shortcut(keymap::hint(c.key_map, Action::Tidy))
+                .into(),
             entry("frame", "Frame all")
                 .icon(Icon::Frame)
                 .shortcut("A")
@@ -395,7 +400,34 @@ fn menu_items(c: &NodeCanvas, editor: &GraphEditor, target: &MenuTarget) -> Vec<
         ],
         MenuTarget::Node(id) => {
             let folded = c.node_box(id).map_or(Fold::Full, |b| b.fold);
-            vec![
+            let map = c.key_map;
+            let node = session.and_then(|s| s.graph.node(id));
+            let muted = node.is_some_and(|n| n.mute);
+            let consts = node.is_some_and(|n| {
+                matches!(n.op, prism_nodes::Op::Const(_))
+                    || n.inputs
+                        .0
+                        .iter()
+                        .any(|p| matches!(p.wire, prism_nodes::Wire::Const(_)))
+            });
+            let mut v = vec![
+                entry("rename", "Rename")
+                    .icon(Icon::Edit)
+                    .shortcut(keymap::hint(map, Action::Rename))
+                    .into(),
+                entry("mute", if muted { "Unmute" } else { "Mute" })
+                    .icon(Icon::Mute)
+                    .shortcut(keymap::hint(map, Action::Mute))
+                    .into(),
+                entry("docs", "Open documentation")
+                    .icon(Icon::Book)
+                    .shortcut(keymap::hint(map, Action::Docs))
+                    .into(),
+                entry("promote_consts", "Promote constants to parameters")
+                    .icon(Icon::Pin)
+                    .disabled_if(!consts)
+                    .into(),
+                sep.clone(),
                 entry("duplicate", "Duplicate")
                     .icon(Icon::Copy)
                     .shortcut("\u{2318}D")
@@ -428,8 +460,20 @@ fn menu_items(c: &NodeCanvas, editor: &GraphEditor, target: &MenuTarget) -> Vec<
                     .icon(Icon::Group)
                     .shortcut("\u{2318}G")
                     .into(),
+                entry("tidy", "Tidy selection")
+                    .icon(Icon::Grid)
+                    .shortcut(keymap::hint(map, Action::Tidy))
+                    .disabled_if(selection < 2)
+                    .into(),
+                entry("straighten", "Straighten")
+                    .icon(Icon::Grid)
+                    .shortcut(keymap::hint(map, Action::Straighten))
+                    .into(),
                 entry("code", "Show code").icon(Icon::Code).into(),
-            ]
+            ];
+            // (The order of the first entries above is the author's: rename, mute, docs.)
+            v.shrink_to_fit();
+            v
         }
         MenuTarget::Port { node, port, input } => {
             let connected = c.wire_list.iter().any(|w| {
@@ -566,6 +610,47 @@ pub(crate) fn on_menu_chosen(
             }
         }
         (MenuTarget::Empty { .. }, "frame") => c.request_frame_all(),
+        (MenuTarget::Empty { .. }, "tidy") => c.tidy_request = Some(false),
+        (MenuTarget::Node(_), "tidy") => c.tidy_request = Some(true),
+        (MenuTarget::Node(n), "straighten") => {
+            select_only(&mut out, session, n);
+            c.straighten_request = true;
+        }
+        (MenuTarget::Node(n), "rename") => c.rename_request = Some(RenameTarget::Node(n.clone())),
+        (MenuTarget::Node(n), "docs") => c.docs_request = Some(n.clone()),
+        (MenuTarget::Node(n), "mute") => {
+            let nodes: Vec<String> = if session.selection.nodes.contains(n) {
+                session.selection.nodes.iter().cloned().collect()
+            } else {
+                vec![n.clone()]
+            };
+            let all_muted = nodes
+                .iter()
+                .all(|id| session.graph.node(id).is_some_and(|n| n.mute));
+            out.write(NodesPanelCommand::SetMute {
+                nodes,
+                mute: !all_muted,
+            });
+        }
+        (MenuTarget::Node(n), "promote_consts") => {
+            if let Some(node) = session.graph.node(n) {
+                if matches!(node.op, prism_nodes::Op::Const(_)) {
+                    out.write(NodesPanelCommand::Promote {
+                        node: n.clone(),
+                        port: None,
+                    });
+                } else {
+                    for p in &node.inputs.0 {
+                        if matches!(p.wire, prism_nodes::Wire::Const(_)) {
+                            out.write(NodesPanelCommand::Promote {
+                                node: n.clone(),
+                                port: Some(p.name.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         (MenuTarget::Empty { .. }, "minimap") => c.minimap.mode = c.minimap.mode.next(),
         (MenuTarget::Empty { .. }, "flow") => c.flow_all = !c.flow_all,
         (MenuTarget::Node(n), "duplicate") => {

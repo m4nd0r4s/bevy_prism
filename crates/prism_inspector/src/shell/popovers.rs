@@ -516,8 +516,13 @@ pub fn open_settings(world: &mut World) {
             &theme,
             h,
             "settings.keymap",
-            EnumSpec::new(["Default"]),
-            0,
+            EnumSpec::new(crate::widgets::node_canvas::keymap::KeyMap::ALL.map(|m| m.title())),
+            crate::widgets::node_canvas::keymap::KeyMap::ALL
+                .iter()
+                .position(|m| {
+                    *m == crate::widgets::node_canvas::keymap::KeyMap::parse(&prefs.key_map)
+                })
+                .unwrap_or(0),
         );
         c.entity(f).insert(Setting::KeyMap);
         let b = button(&mut c, card, "Reload theme file", false).id();
@@ -733,6 +738,11 @@ pub(crate) fn on_setting_changed(
                 set_density(w, *d);
             }
         }
+        Setting::KeyMap => {
+            if let Some(m) = crate::widgets::node_canvas::keymap::KeyMap::ALL.get(i) {
+                w.resource_mut::<UiPrefs>().key_map = m.id().into();
+            }
+        }
         Setting::Zone => {
             if i == 3 {
                 w.write_message(crate::panels::InspectorUiCommand::ToggleMaximize);
@@ -880,6 +890,11 @@ pub(crate) fn sync(
         for (s, mut f) in &mut enums {
             let i = match s {
                 Setting::Density => Density::ALL.iter().position(|d| *d == prefs.density),
+                Setting::KeyMap => crate::widgets::node_canvas::keymap::KeyMap::ALL
+                    .iter()
+                    .position(|m| {
+                        *m == crate::widgets::node_canvas::keymap::KeyMap::parse(&prefs.key_map)
+                    }),
                 Setting::Zone => Some(if layout.maximized {
                     3
                 } else {

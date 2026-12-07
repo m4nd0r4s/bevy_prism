@@ -44,6 +44,7 @@ pub mod controls;
 pub mod geom;
 mod gesture;
 pub mod hover;
+pub mod keymap;
 pub mod minimap;
 pub mod node;
 pub mod palette;
@@ -244,12 +245,37 @@ pub struct NodeCanvas {
     pub cut_hits: BTreeSet<Target>,
     /// "Show data flow": every wire flows, not only the animated ones (§4.3).
     pub flow_all: bool,
+    /// The key map in use (`UiPrefs::key_map`, read by the canvas's keys and its menus).
+    pub key_map: keymap::KeyMap,
+    /// Something asked for a Tidy (the toolbar, the menu, the palette): the canvas sends it with
+    /// the sizes of its boxes and animates the move. `true`: the selection only.
+    pub tidy_request: Option<bool>,
+    /// Something asked for a Straighten of the selection.
+    pub straighten_request: bool,
+    /// Rename this on the canvas (a node's title, a group's title, a note's text): `F2`, a double
+    /// click, the menu.
+    pub rename_request: Option<RenameTarget>,
+    /// Show the documentation of this node (`F1`, the menu, the quick-add).
+    pub docs_request: Option<String>,
+    /// The shortcuts overlay is open (`?`).
+    pub shortcuts_open: bool,
     pub(crate) press: Option<Press>,
     pub(crate) dragged: bool,
     pub(crate) space: Option<bool>,
     pub(crate) sync: sync::SyncState,
     /// What a context menu was opened over (read when an entry is chosen).
     pub(crate) menu_target: Option<hover::MenuTarget>,
+}
+
+/// What an on-canvas rename edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameTarget {
+    /// A node's label (its title).
+    Node(String),
+    /// A group's title (its index).
+    Group(usize),
+    /// A note's text (its index): multi-line.
+    Note(usize),
 }
 
 /// A group's frame as the canvas draws it.
@@ -309,6 +335,49 @@ impl NodeCanvas {
     /// The collapsed look at this zoom.
     pub fn collapsed(&self) -> bool {
         geom::collapsed(self.zoom)
+    }
+
+    /// The command of a Tidy (`selection_only`: just the selected nodes) with the sizes of the
+    /// boxes as the canvas draws them; the move is animated (220 ms, or at once under
+    /// `reduce_motion`). Call it where the session is at hand and send what it returns.
+    pub fn tidy_command(
+        &mut self,
+        selection_only: bool,
+        revision: u64,
+    ) -> prism_inspector_core::graph::NodesPanelCommand {
+        self.start_move_animation(revision);
+        prism_inspector_core::graph::NodesPanelCommand::Tidy {
+            selection_only,
+            sizes: self.box_sizes(),
+        }
+    }
+
+    /// The command of a Straighten of the selection (see [`tidy_command`](Self::tidy_command)).
+    pub fn straighten_command(
+        &mut self,
+        revision: u64,
+    ) -> prism_inspector_core::graph::NodesPanelCommand {
+        self.start_move_animation(revision);
+        prism_inspector_core::graph::NodesPanelCommand::Straighten {
+            sizes: self.box_sizes(),
+        }
+    }
+
+    fn box_sizes(&self) -> Vec<(String, (f32, f32))> {
+        self.boxes
+            .iter()
+            .map(|b| (b.id.clone(), (b.size.x, b.size.y)))
+            .collect()
+    }
+
+    fn start_move_animation(&mut self, revision: u64) {
+        self.sync.anim = Some(sync::TidyAnim {
+            from: self.boxes.iter().map(|b| (b.id.clone(), b.pos)).collect(),
+            rev0: revision,
+            t0: None,
+            waited: 0,
+            tick: 0,
+        });
     }
 
     /// Frames the whole graph on the next frame.
@@ -527,6 +596,12 @@ pub fn spawn_node_canvas(
         cut: Vec::new(),
         cut_hits: BTreeSet::new(),
         flow_all: false,
+        key_map: keymap::KeyMap::Prism,
+        tidy_request: None,
+        straighten_request: false,
+        rename_request: None,
+        docs_request: None,
+        shortcuts_open: false,
         press: None,
         dragged: false,
         space: None,
@@ -569,7 +644,9 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(
             Update,
             (
+                sync_key_map,
                 gesture::canvas_keys,
+                gesture::canvas_requests,
                 gesture::pinch,
                 palette::palette_keys,
                 views::animate_view.run_if(views::moving),
@@ -577,6 +654,20 @@ pub(crate) fn build(app: &mut App) {
                 .chain(),
         )
         .add_observer(hover::on_menu_chosen);
+}
+
+/// Copies the key map setting to the canvases (the widgets work without the prefs resource).
+pub(crate) fn sync_key_map(
+    prefs: Option<Res<crate::theme::UiPrefs>>,
+    mut canvases: Query<&mut NodeCanvas>,
+) {
+    let Some(prefs) = prefs else { return };
+    let map = keymap::KeyMap::parse(&prefs.key_map);
+    for mut c in &mut canvases {
+        if c.key_map != map {
+            c.key_map = map;
+        }
+    }
 }
 
 /// The color the canvas draws a type's wires and ports with (`port.*` tokens).

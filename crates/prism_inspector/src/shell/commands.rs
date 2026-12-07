@@ -647,18 +647,25 @@ pub(crate) fn register_defaults(app: &mut App) {
         .icon(Icon::Refresh)
         .keywords("theme.ron,colors,tokens"),
     );
-    cmds.push(
-        Command::new(
-            "settings.keymap.default",
-            "Key map: Default",
-            |w: &mut World| {
-                w.resource_mut::<UiPrefs>().key_map = "default".into();
-            },
-        )
-        .kind(Kind::Setting)
-        .icon(Icon::Keyboard)
-        .keywords("keys,blender,unity"),
-    );
+    for map in crate::widgets::node_canvas::keymap::KeyMap::ALL {
+        let id: &'static str = match map {
+            crate::widgets::node_canvas::keymap::KeyMap::Prism => "settings.keymap.default",
+            crate::widgets::node_canvas::keymap::KeyMap::Blender => "settings.keymap.blender",
+            crate::widgets::node_canvas::keymap::KeyMap::Unity => "settings.keymap.unity",
+        };
+        cmds.push(
+            Command::new(
+                id,
+                format!("Key map: {}", map.title()),
+                move |w: &mut World| {
+                    w.resource_mut::<UiPrefs>().key_map = map.id().into();
+                },
+            )
+            .kind(Kind::Setting)
+            .icon(Icon::Keyboard)
+            .keywords("keys,blender,unity,shortcuts"),
+        );
+    }
     cmds.push(
         Command::new("settings.dnd", "Toggle do not disturb", |w: &mut World| {
             let mut p = w.resource_mut::<UiPrefs>();
