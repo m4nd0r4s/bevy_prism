@@ -1698,7 +1698,7 @@ Failures the runs found, all fixed: `prism_asset::graph_compile::the_sample_has_
 
 ### What remains
 
-Every item is a bead under prism-az1 (label `ux`): .92 (post-v0.8.0: note colors, attach, markdown-lite), .93 (post-v0.8.0: quick-add from an input, lazy connect, select upstream and downstream), .94 (U12: docs popup: open source, example, coverage list), .95 (U12: a real mute switch), .96 (U12: group details: one undo step, collapse, Tab to enter, Promote constants in one step), .97 (post-v0.8.0: annotate the library with `default_input` and synonyms), .98 (U12: Surface Output: close Advanced again). Closed by U8: .10, .74, .75, .82, .83.
+Every item is a bead under prism-az1 (label `ux`): .92 (post-v0.8.0: note colors, attach, markdown-lite), .93 (post-v0.8.0: quick-add from an input, lazy connect, select upstream and downstream), .94 (U12: docs popup: open source, example, coverage list), .95 (U12: a real mute switch), .96 (U12: group details: one undo step, collapse, Tab to enter, Promote constants in one step), .97 (post-v0.8.0: annotate the library with `default_input` and synonyms), .98 (U12: Surface Output: close Advanced again), .99 (U12: measure the quick-add opening frame in release). Closed by U8: .10, .74, .75, .82, .83.
 
 ### Decisions for the author
 
