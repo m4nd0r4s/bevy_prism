@@ -1623,3 +1623,73 @@ Every item is a bead under prism-az1 (label `ux`): .82 and .83 (U8: the inspecto
 1. The canvas idle budget: keep +0.5 ms and pay for it in U12 (prism-az1.88), or accept about +0.6 ms.
 2. The peek cuts instead of fading (prism-az1.85): acceptable for v0.8.0?
 3. The main preview's light is two number fields, not a handle (prism-az1.84).
+
+
+## Deviations (U8)
+
+Session U8 (bead prism-az1.10, with .74, .75, .82 and .83): the authoring flow. Pictures: [`docs/ux/img/u8/`](ux/img/u8/) (`real_*` are the real `graph_editor` window, 2800 by 1720 px; `rig_*` are the test rig, 1600 by 1000). Commits: `5c73dd0` (mute M1, Tidy and Straighten M4, `default_input` M2, the quick-add model), `ec1e2ce` (the commands, the swizzle fix), `c2e5896` (key maps, keys, menus, the animation), `3e5870c` (quick-add v2), `f9161a0` (rename, notes, docs, shortcuts, the muted look), `dff5c3f` (Surface Output, groups, the fit), `3cff8a3` (inspector header, mute row, modified dots, the breadcrumb, the tests), `384b5bb` and `132cc74` (the authored layouts, only the `at:` positions, in their own commits), and the docs and pictures commit that carries this section.
+
+### What was built
+
+- **Model** (`prism_nodes`, no Bevy): `Node::mute` (`mute: true` in the file; the compiler **bypasses** a muted node: its consumers read the first wired input whose type converts to the output's, a zero for a `Const`, a node typed `Reroute` keeps its id; subgraphs and light graphs too; the editor's types stay the unmuted ones), `can_mute`, `edit::layout` (`tidy`, `straighten`, `overlaps`, `crossings`, `backward_wires`: layered by longest path, a source next to its first reader, barycenter sweeps with virtual nodes, groups kept together, isotonic vertical placement, snapped to 8; a pure function of topology, sizes, selection and options, so idempotent), `quick` (the chips, the ranking with recents, count and stars, the synonym that matched, typed numbers `0.5`, `1,0,0`, `#ff8800`, `* + - / %`, the wire-drop filters), `@node(default_input = "t")` in the scanner and sidecars plus a table for the intrinsics (`Mix` takes a dropped wire as `t`), more synonyms (`clamp01`), `Suggest::Swizzle` on a diagnostic. `PaletteItem` gained `default_input`, `signature` and `outs` for the docs pane.
+- **Commands** (`prism_inspector_core`): `SetMute`, `Tidy { selection_only, sizes }`, `Straighten { sizes }`, `SetGroupMembers`, the `lit:` palette keys (typed entries), `ControlTarget::Mute`, `Session::can_mute`, `Fix::SetSwizzle`.
+- **Quick-add v2** (`palette.rs`, rewritten): 564 by 350 px at the pointer, search, chips, the ranked list (synonym, `-> input`, category in its color, matched letters underlined), the docs pane (description, signature with defaults, "will connect"), the footer, a scrollbar; `Tab`, Space, the menu and a dropped wire open it; `Enter`, `Shift+Enter`, `Tab`, `Left`/`Right`, `Ctrl+Up`/`Down`, `Ctrl+D`, `F1`, `Esc`. A pool of 8 slots: nothing spawns while typing.
+- **Canvas**: rename in place (double click a title, a group's title or a note; `F2`), multi-line notes, the six group color dots, nodes dragged into or out of a group's frame, group frames in steps of 16, `M` and the muted look (hatched header, veiled body, a mute icon, dashed wires), Tidy and Straighten with a 220 ms animation of `left` and `top` only (a stalled clock ends it after 120 frames), the Surface Output's captions and `+ N more ports`, the docs popup (`F1`), the shortcuts overlay (`?`), the three key maps as one table (`keymap.rs`, a setting and palette commands), subgraph entry (double click) and the toolbar breadcrumb (`Esc` or a click returns), the node menu's Rename, Mute, Open documentation, Promote constants, Tidy and Straighten.
+- **Inspector** (.82, .83): the header card has the docs link and the `...` menu (the canvas node menu), a **mute** row, a modified dot and a reset arrow on the label, mute and an input's constant, the conversion chip reads `v4->v3`; the drawer's problem rows have **Fix: use xy**.
+
+### Numbers
+
+| Row | Budget | Measured |
+|---|---|---|
+| Tidy of 200 nodes (model) | at most 5 ms | 0.26 to 0.27 ms release (1.5 ms debug) |
+| Tidy of the rock's 71 nodes | no overlap | 0 overlaps, 0 backward wires; crossings 1,055 on the scattered input, 144 after |
+| Tidy of a shuffled 200-node DAG | crossings not worse | 13,433 before, 2,427 after |
+| Quick-add entities | at most 150 | see "Budgets" below (asserted by `the_quick_add_has_chips_favorites_and_stays_in_its_budget`) |
+| Fuzzy over the palette (352 entries) | at most 1 ms | asserted in `tests/quick_add.rs` (release 1 ms, debug 25 ms) |
+
+### What differed from the plan
+
+- **Mute is a pre-pass of the compiler**, not a rule inside the IR: `bypass_muted` rewrites the graph (consumers read the pass-through, the node becomes a `Reroute` of its own id), so the editor's types, previews and diagnostics keep the node. A muted node that errors inside no longer reports (its upstream is dead code).
+- **A node dragged into or out of a group is a second undo step** (after the `Move`); prism-az1.96.
+- **Groups have no free resize**: the frame is derived, so "resize" is membership by dragging. Group collapse is not built.
+- **Tidy sizes come from the canvas** (`sizes` in the command) because thumbnails and controls change a box's height; without them the model estimates. A source is pulled next to its first reader (not in the proposal): without it the rock's properties drew wires across the whole graph.
+- **The mute control is a checkbox**, not a switch with the `M` chip (prism-az1.95). The shortcuts overlay lists `Shift+/` for `?`.
+- **`?` with the canvas open is the canvas overlay**; the shell's Settings popover keeps its own `?` when it is not.
+- **The fit waits for the canvas to be laid out** (`measured`): a graph that opened before its viewport had a size was fitted for the default 800 by 600 (this hid behind the tall Surface Output until it got shorter).
+- **Frames and notes stay one more frame when rebuilt**, like nodes (a group blinked for a frame on every selection change).
+- **Key map rows not built**: lazy connect, cut links with `Ctrl+RMB` as a map row, "Preview on main" (these are gestures, in the canvas already or in prism-az1.93).
+- **The U7 canvas goldens and the shell palette golden changed deliberately**: `canvas_rock_graph_{detail,fit,collapsed}` (the tidied rock and the Surface Output captions), `workspace_inspector_node` (the header), `shell_palette` (three key map commands).
+
+### Remaining differences from `node_editor.png` (honestly)
+
+- The quick-add matches the mockup's structure and tones (chips, BEST MATCH, `≈ lerp`, `-> t`, the docs pane with "will connect"); differences: no per-row `kbd` pill, the star on a row is not drawn (a favorite is ranked and listed under the chip), the docs pane has no port-picture, the ports of `Mix` read `number` where the mockup says `vec3 = (0,0,0)` (the intrinsic takes any number type), the scrollbar thumb is a thin grey bar.
+- The group frame, the note and the muted node match in kind; the note is one yellow card (no five pastels), the group's dots are small and appear only when it is selected, the muted node's hatch is coarser.
+- The Surface Output has the SURFACE caption, `FEATURES · OFF` and `+ N more ports`; the mockup's caption sits in a slightly larger type.
+- The inspector header has the docs link, the `...` menu, the mute row and `v4->v3` chips; the mute is a checkbox, not a switch, and the node header has no icon square color tint beyond the category.
+- The problem tooltip on a node (the mockup's red card on Swizzle) is U6's tooltip; the Fix button is in the drawer, not in the tooltip.
+
+### Scripted checks changed
+
+`graph_editor`: a new phase 7d `u8_authoring` (Tidy of the rock and its overlaps, Shift+T on a scrambled chain, group, note, mute, the quick-add from a Time with `lerp` and `0.5`, F1, `?`, a swizzle problem and its fix; the `u8-*` pictures), the iteration count is 7000 (was 4800). `graph_basics`, `grass`, `material_lab`, `material2d`, `particle_curves`, `vfx_inspector` needed no change.
+
+### Goldens
+
+Added: `crates/prism_nodes/tests/golden/u8/{mute_passthrough.wesl,rock_graph_tidy.txt}`. Changed deliberately: see above.
+
+### Budgets, measured
+
+See the numbers table; the quick-add's entity count and the opening frame are printed by the budget test (`QUICK_ADD entities N, opening frame X ms`): recorded in the final report of the session.
+
+### Gate
+
+See the report of the session (the table is in the commit message of the docs commit).
+
+### What remains
+
+Every item is a bead under prism-az1 (label `ux`): .92 (post-v0.8.0: note colors, attach, markdown-lite), .93 (post-v0.8.0: quick-add from an input, lazy connect, select upstream and downstream), .94 (U12: docs popup: open source, example, coverage list), .95 (U12: a real mute switch), .96 (U12: group details: one undo step, collapse, Tab to enter, Promote constants in one step), .97 (post-v0.8.0: annotate the library with `default_input` and synonyms), .98 (U12: Surface Output: close Advanced again). Closed by U8: .10, .74, .75, .82, .83.
+
+### Decisions for the author
+
+1. A source is pulled next to its first reader by Tidy (shorter wires, a different look from a pure longest-path layout): keep, or keep the sources at the left?
+2. Mute is a checkbox now (.95): acceptable until U12?
+3. A node dragged in or out of a group is a second history step (.96): acceptable for v0.8.0?

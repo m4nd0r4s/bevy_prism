@@ -135,7 +135,7 @@ Open these from the Nodes tab list (the graph list on the left of the canvas):
 
 - `materials/graph_preview/texture_chain.pgraph`: six nodes with real thumbnails; the look of the mockup (`docs/ux/mockups/node_editor.html`) and of `docs/ux/img/u6/real_texture-chain.png`.
 - `materials/rock_graph.pgraph`: the 71-node rock (a big graph: culling, minimap, the cost).
-- `materials/moss_stone.pgraph`: a graph with categories, grouped values and reroutes (its authored layout has a few nodes overlapping: that is the layout, and *Tidy* is U8).
+- `materials/moss_stone.pgraph`: a graph with categories, grouped values and reroutes (its authored layout was tidied in U8).
 
 For the 200-node cost run the bench, which opens the synthetic 200-node graph and prints `RESULT` and `BUDGET` lines (a budget miss exits non-zero):
 
@@ -266,29 +266,42 @@ Verdict: [ ] pass [ ] meh [ ] fail. Notes: .....................................
 
 ## Checkpoint 2: end of U8 (node editor III: authoring flow)
 
-*(available from U8)* Same command as checkpoint 1; start from an empty graph (`New graph...`) for 2.1 and 2.2.
+*(available from U8)* Run from the repository root, release build. Every item below starts from the same window:
+
+```sh
+BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes \
+  cargo run --release -p bevy_prism --example graph_editor --features inspector
+```
+
+Double click `texture_chain` in the Nodes tab (or `rock_graph` where an item says so). For 2.1 and 2.2 you can also start from an empty graph: the Nodes tab's **New graph...** (`Cmd+K`, "New graph"). Pictures to compare with: `docs/ux/mockups/node_editor.png`, `docs/ux/img/u8/` (`real_*` are this window, `rig_*` the test rig).
 
 ### 2.1 Quick-add (Tab and Space) and wire-drop
 
-Do: with the pointer over the canvas press `Tab`, then `Space`, type a few letters, `Tab` to complete, `Enter`; drop a wire on empty canvas and pick from the filtered list; pick from recents and favorites; open the docs pane; type a number in the box.
+Do: with the pointer over the canvas press `Tab`, then (after `Esc`) tap `Space`, then right click empty canvas and pick "Add node...". In the popup: type `lerp` (the row says `lerp` and `-> t` is not shown without a wire), `Tab` completes the name, `Enter` adds. Reopen: the list opens on your recents. Type `0.5`, then `Esc`, then `#ff8800`, `Enter`; type `*`, `Enter`. Press `Left` and `Right` with the field empty (the chips), `Ctrl+D` on a row (a star: the Favorites chip lists it), `F1` on a row (the full docs). Scroll the list with the wheel, a two-finger trackpad scroll and by dragging the scrollbar; use the arrows past the last visible row. Drag a wire from the output of a **Time** node (add one first) to empty canvas: the popup says `from Time · out f32`; type `mix`: the row says `-> t`; `Enter` connects the Time to `t`, not to `a`. `Shift+Enter` adds a node and keeps the popup open.
 
-Pass looks like: the list appears in one frame, the match highlights are right, `Tab` completes the way the hint shows, a wire-drop creates the node already connected to the right input, a typed number makes a constant. Typing never lags (the matcher is under 1 ms for 2,000 entries).
+Pass looks like: the popup appears in one frame at the pointer and stays inside the canvas, the matched letters are underlined, the highlight follows the arrows and the pointer, `Tab` completes the way the footer says, `lerp` finds Mix, a typed number or hex makes a constant, a wire-drop creates the node already connected to the input the row named, the list scrolls by rows under the wheel and by pixels under the trackpad and never snaps back, and typing never lags.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
 ### 2.2 Editing on the canvas: rename, notes, groups
 
-Do: double click a title (and `F2`) to rename; add a note and write three lines in it; double click a group's title; resize a group; zoom to 0.5, 1 and 2 while editing.
+Do: double click a node's title (and press `F2` on a selected node): type a name, `Enter`; again, then `Esc`. Press `N` (a note at the pointer), double click it, type three lines (`Enter` between them), `Cmd+Enter`. Select two nodes, `Cmd+G`: a group; double click its title and rename it; select it and click each of the six color dots; drag its title bar (the nodes follow); drag one of its nodes out of the frame, then drag another node into it; `Cmd+Shift+G`. Zoom to 0.5, 1 and 2 and rename at each.
 
-Pass looks like: the caret is where you clicked at every zoom, Enter makes a new line in a note and commits a rename, `Esc` cancels, groups snap to the grid.
+Pass looks like: the text field sits where the title is at every zoom, `Enter` commits one undo step (check the History tab), `Esc` cancels, `Enter` in a note is a new line and `Cmd+Enter` or a click away commits, a group's frame follows its members in steps of 16 units, and a node dragged out or in changes the group.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 
-### 2.3 Mute, Tidy, key maps
+### 2.3 Mute, Tidy, Surface Output, docs, key maps, breadcrumbs
 
-Do: mute a node (`M`) in the middle of a chain and look at the preview; collapse; Tidy the rock (`Shift` + `T`) and undo it; switch to the Blender key map and the Unity key map and try five keys of each.
+Do: select a node in the middle of the chain (`Blend Overlay`) and press `M`: look at the node, the wires through it and the sphere; `M` again. Try `M` on `Sample Texture2d` (a message says why not). Open `rock_graph`, press `Shift+T` (Tidy) and watch the 220 ms move, `Cmd+Z` (one step back), `Shift+T` twice (the second changes nothing); select three nodes and `Shift+T` (only those, their corner stays); select one node, drag it down and press `Shift+S` (Straighten). Look at the Surface Output (captions SURFACE, FEATURES, `+ N more ports`: click it). Select a node and press `F1`, then `Esc`; press `?` (the shortcuts of the key map) and `Esc`. In Settings choose the **Blender** key map and try `Shift+A`, `X`, `Shift+D`, `Ctrl+J`; then **Unity Shader Graph** and try `Cmd+T`, `Cmd+U`; `Tab` works in both. In the inspector's header card click **docs** and the `...` menu (Rename, Mute, Open documentation, Promote constants); tick **mute** in the Node category; click a reset arrow. Make a problem (a Swizzle with mask `xg`) and click **Fix: use xy** in the drawer. Double click a subgraph node (`wet_grade` in `rock_graph`): the breadcrumb gains `rock_graph >`; `Esc` returns.
 
-Pass looks like: a muted node is unmistakable (hatch, wires dashed through it) and the material shows the pass-through; Tidy leaves no overlaps and undoes as one step with a short animation; the key maps do what their tables say.
+Pass looks like: a muted node is unmistakable (hatched header, veiled body, dashed wires) and the sphere shows the pass-through; Tidy leaves no overlap, reads left to right with a source next to its first reader, undoes as one step and moves in a short animation (instant with reduce motion); every key of a map does what `docs/guide/inspector.md` ("The key maps") says; the docs card and the overlay close with `Esc` without closing the workspace.
+
+Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
+
+### U7 re-check (prism-az1.79, .80, .81) with the new quick-add and the tidied rock
+
+Do again U7.1, U7.2 (the quick-add scrolls: it is the new popup, scrolled as in 2.1) and U7.3 (coming back to the tidied `rock_graph`) from "U7 re-check" above.
 
 Verdict: [ ] pass [ ] meh [ ] fail. Notes: ........................................
 

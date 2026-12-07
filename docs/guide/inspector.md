@@ -84,7 +84,7 @@ app.register_command_provider(|world| vec![ /* Command::new(...) */ ]);
 
 ### 1.3 Settings and notifications
 
-The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI scale** (75 to 200%), the **zone width**, **reduce motion**, **inset the scene viewport**, **do not disturb** (silences info and success toasts; warnings and errors still show), the theme and the key map (one of each until the light theme and the Blender and Unity maps), **Reload theme file**, and the list of the shortcuts. A change of density, scale or palette rebuilds the shell and the open panel at once; a `.prism/theme.ron` that changes on disk while the inspector is open is reloaded within a second. The bell opens the notification center (§1.4).
+The gear opens the settings: **density** (Compact, Comfortable, Spacious), **UI scale** (75 to 200%), the **zone width**, **reduce motion**, **inset the scene viewport**, **do not disturb** (silences info and success toasts; warnings and errors still show), the theme and the **key map** (Default, Blender, Unity Shader Graph), **Reload theme file**, and the list of the shortcuts. A change of density, scale or palette rebuilds the shell and the open panel at once; a `.prism/theme.ron` that changes on disk while the inspector is open is reloaded within a second. The bell opens the notification center (§1.4).
 
 ### 1.4 Undo, history and notifications (v0.8.0)
 
@@ -128,7 +128,7 @@ out.write(InspectorCommand::Gesture {
 
 The inspector's look is one design system (`prism_inspector::theme`, `docs/ux-overhaul-proposal.md` section 3.8): color tokens (`prism.surface.raised`, `prism.text.secondary`, `prism.accent.materials`, ...), a type scale, spacing, radius, elevation, motion and three density modes. It is loaded into Feathers' `UiTheme`, so every Feathers widget (buttons, number inputs, menus) uses it too. Text is **Inter** (labels) and **JetBrains Mono** (numbers in columns); icons are **Lucide** drawn from an icon font (`prism_inspector::fonts::Icon`). They are embedded subsets (licenses in `NOTICE`) and replace Feathers' FiraSans, FiraMono and PNG chevrons.
 
-- **Settings** are `UiPrefs`, saved in `.prism/ui.ron` next to the project (`PRISM_UI_PREFS` points elsewhere): `density` (`Compact`, `Comfortable`, `Spacious`), `ui_scale` (0.75 to 2.0), `theme`, `reduce_motion` and a `key_map` name (a placeholder until the key maps arrive). A missing file means the defaults; `.prism/` is git-ignored.
+- **Settings** are `UiPrefs`, saved in `.prism/ui.ron` next to the project (`PRISM_UI_PREFS` points elsewhere): `density` (`Compact`, `Comfortable`, `Spacious`), `ui_scale` (0.75 to 2.0), `theme`, `reduce_motion` and a `key_map` name (`default`, `blender` or `unity`: the node editor's keys, see the table below), plus what the quick-add remembers (`quick_recent`, `quick_favorites`, `quick_counts`). A missing file means the defaults; `.prism/` is git-ignored.
 - **A theme file** overrides tokens: `.prism/theme.ron` (or `PRISM_THEME`) lists only what changes, for example `(name: "mine", colors: {"surface.base": "#101214"})`. The full default table is `crates/prism_inspector/src/theme/prism_dark.ron`; an unknown token or a bad hex is refused with a warning and the default theme stays.
 - **In code**, use a token, never a color literal (a test greps `Color::srgb` outside `theme/`): `ThemeBackgroundColor(token::SURFACE_RAISED)` follows the theme, `PrismTheme::color(token::TEXT_PRIMARY)` reads a color, `PrismTheme::text(TextRole::Body)` a font.
 - **The style gallery** shows all of it, with the three densities side by side: `cargo run -p prism_inspector --example style_gallery` (`S` cycles the UI scale, `D` the density, `M` reduced motion).
@@ -240,7 +240,7 @@ The shader graph editor (sessions G5 to G9 and U7, [`shader-graph.md`](shader-gr
 
 | Part of the workspace | What it is |
 |---|---|
-| the toolbar | the breadcrumb and the graph's kind, save, undo, redo, tidy (disabled until the authoring session), minimap, previews, data flow, the view menu, the compile chip, pause compile, the zoom, maximize, close |
+| the toolbar | the breadcrumb and the graph's kind, save, undo, redo, tidy (`Shift+T`), minimap, previews, data flow, the view menu, the compile chip, pause compile, the zoom, maximize, close |
 | the blackboard | the properties by section; click selects, Alt + click selects where used, a double click renames, a drag onto the canvas adds a Property node, `+` adds one, the filter and **Unused** narrow it |
 | the canvas | the nodes and wires (the sections below) |
 | the drawer | **Problems** (each with **Select node** and a fix button), **Code** (the generated WESL, marked lines, **Copy**), **History** |
@@ -309,7 +309,13 @@ A graph of real size is the acceptance demo's rock, 71 nodes with a thumbnail on
 | drag a group's title bar | moves its nodes (the frame is derived from them) |
 | drag a note, drag its corner | move it, resize it |
 | drag on empty canvas | marquee selection |
-| Space (a tap), `Tab` | the search and add palette (a right click on empty canvas opens the context menu, whose first entry is "Add node...") |
+| Space (a tap), `Tab` (Blender map: `Shift+A`) | the **quick-add** (chips, recents, favorites, docs pane, synonyms, typed numbers; a right click on empty canvas opens the context menu, whose first entry is "Add node...") |
+| `M` | mute the selection: its consumers read the first input that fits (graph semantics, saved as `mute: true`); the node shows a hatched header and dashed wires |
+| `Shift` + `T`, `Shift` + `S` | **Tidy** (the whole graph, or the selection when it holds two nodes or more) and **Straighten** the selection |
+| double click a title, a group's title or a note, `F2` | rename in place (a note is multi-line: Cmd + `Enter` commits; `Esc` cancels) |
+| double click a subgraph node | enter it (the breadcrumb gains the parent; `Esc` or a click on it returns) |
+| `F1`, `?` | the node's documentation, the shortcuts overlay for the key map in use |
+| a click on a selected group's color dot | sets its color |
 | a number, vector, color, checkbox or text field inside a node | edits that constant, the mask of a `Swizzle`, the condition of a `StaticSwitch`, the property a node names |
 | `Delete` | delete the selection (a selected group is ungrouped, a selected note deleted) |
 | `F`, `A` | frame the selection, frame everything |
@@ -317,7 +323,7 @@ A graph of real size is the acceptance demo's rock, 71 nodes with a thumbnail on
 | Cmd + `Z`, Cmd + Shift + `Z`, Cmd + `A` | undo, redo, select all |
 | Cmd + `C`, `X`, `V` | copy, cut, paste the selected nodes as a RON fragment through the system clipboard (pastes at the pointer) |
 | Cmd + `D` | duplicate the selection |
-| Cmd + `G` | group the selection (a titled, colored frame) |
+| Cmd + `G`, Cmd + Shift + `G` | group the selection (a titled, colored frame), ungroup |
 | Cmd + `S` | save (also in the tab while the canvas is closed) |
 | `Esc` | close the canvas (the palette first) |
 
@@ -569,3 +575,20 @@ It checks that the saved file has one changed line and the same comments, that r
 - The `*` (unsaved) only clears with Save, not with a file reload (prism-0cz.28).
 - No viewer for cube maps, 1D, integer, depth and compressed formats (the readout works for integer and depth). Multisampled textures are not read.
 - The error overlay is Feathers-only (decision P4). With only the `debug` feature, errors go to the log.
+
+#### The key maps (§4.9)
+
+The default map is Prism's; **Blender** and **Unity Shader Graph** (Settings, or Cmd + `K` then "Key map: ...") change only the keys that differ and never remove a default (`Tab` still opens the quick-add in the Blender map).
+
+| Action | Prism (default) | Blender | Unity Shader Graph |
+|---|---|---|---|
+| Add node | `Tab`, a Space tap, right click | `Shift+A` | Space, right click |
+| Delete | `Delete`, `Backspace` | `X`, `Delete` | `Delete` |
+| Duplicate | Cmd + `D` | `Shift+D` | Cmd + `D` |
+| Mute | `M` | `M` | `M` |
+| Fold ports | `H` | `Ctrl+H` | the chevron |
+| Toggle preview | `P` | `Shift+H` | Cmd + `T` |
+| Group, ungroup | Cmd + `G`, Cmd + Shift + `G` | `Ctrl+J`, `Alt+P` | Cmd + `G`, Cmd + `U` |
+| Frame selection, all | `F`, `A` and `Home` | `Num .`, `Home` | `F`, `A` |
+| Tidy, Straighten | `Shift+T`, `Shift+S` | (Prism's) | (Prism's) |
+| Rename, docs, shortcuts | `F2`, `F1`, `?` | (Prism's) | (Prism's) |

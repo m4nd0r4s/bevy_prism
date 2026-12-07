@@ -335,7 +335,7 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_INSPECTOR=Nodes PRISM_CANVAS=1 \
 
 | Zone | What it is |
 |---|---|
-| **Toolbar** (40 px) | `Nodes > graph` with the kind and the node count, save, undo, redo, tidy (arrives with the authoring session), minimap, previews on and off, data flow, a **view menu**, the compile chip (`compiled 0.6 ms`, `applying...`, `paused`), pause compile, the zoom, maximize and close |
+| **Toolbar** (40 px) | `Nodes > graph` with the kind and the node count, save, undo, redo, **tidy** (`Shift+T`: the whole graph, or the selection when it holds two nodes or more), minimap, previews on and off, data flow, a **view menu**, the compile chip (`compiled 0.6 ms`, `applying...`, `paused`), pause compile, the zoom, maximize and close |
 | **Blackboard** (left, 260 px, resizable, `Shift+1`) | the graph's properties in sections: **Params**, **Textures**, **Variants**, **Instance**, **Globals**, **Curves and gradients**. A row has the type's glyph in the type's color, the name, a dot (green when a node reads it), and the default's own control. A click selects the property (the inspector shows it), **Alt + click** selects the nodes that use it, a **double click** puts the cursor in its name, **dragging a row onto the canvas** adds a **Property** node there, `+` adds a property of a kind, the filter and the **Unused** chip narrow the list |
 | **Canvas** | the nodes, the wires, the groups and the notes of [section 10.1](#the-canvas) below |
 | **Drawer** (bottom, 180 px, resizable, `Cmd+J`) | **Problems** (a row for each, with **Select node** and a fix button when the editor has one), **Code** (the generated WESL with the selected node's lines marked, and **Copy**), **History** (the graph's undo steps; a click jumps there, in one compile) |
@@ -357,6 +357,26 @@ The canvas follows the node editor mockup (`docs/ux/mockups/node_editor.html`): 
 ![The inspector on a node: its header card, the Node and Inputs categories](../ux/img/u7/real_inspector-node.png)
 
 ![The drawer with a problem: Select node](../ux/img/u7/real_drawer-problem.png)
+
+### The authoring flow
+
+![The quick-add: chips, the ranked list with the synonym that matched, the docs pane with the input a dropped wire will connect to](../ux/img/u8/real_quick-add.png)
+
+**Quick-add** (`Tab`, a Space tap, "Add node..." in the context menu, or a wire dropped on empty canvas) is a 564 by 350 px popup: the search field, the chips **All**, **Recent**, **Favorites**, **Math**, **Color** and **Texture** (`Left` and `Right` switch them while the field is empty), the list, and a docs pane with the highlighted node's description and **signature** (each input with its type and default). The list is ranked by how well the name matches, then by what you added last and most often (a star adds a bonus): a name's exact prefix always wins, and with an empty field it opens on your recents, so it is never empty. **Synonyms** find a node under another name: `lerp` finds **Mix** (the row says `lerp`), `clamp01` finds **Saturate**; they live in the library's `@node(keywords = "..")`. Typing a number makes a node, and the first row says which: `0.5` is a `Const`, `1,0,0` a `vec3`, `#ff8800` a `Color`, `*`, `+`, `-`, `/` the arithmetic node. Dropped from an output of type `f32`, the list keeps the nodes that take an `f32` and each row shows **the input it will connect** (`-> t`): a function names it with `@node(default_input = "t")`, the intrinsics have a table (a `Mix` takes the wire as `t`, a `Smoothstep` as `x`). `Enter` adds, `Shift+Enter` adds and stays open (the next node goes to the right), `Tab` completes the name, `Ctrl+Up` and `Ctrl+Down` jump by category, `Ctrl+D` stars, `F1` opens the full documentation, `Esc` closes. The wheel, a trackpad and the scrollbar scroll the list.
+
+**Rename, notes, groups.** A double click on a node's title (or `F2` on the selection) puts a text field there: `Enter` commits one `SetLabel`, `Esc` cancels. A **note** is multi-line and edited in place the same way (`N` adds one at the pointer; `Enter` is a new line, Cmd + `Enter` or a click elsewhere commits). **Cmd + `G`** groups the selection; a double click on a group's title renames it, selecting it shows **six color dots** on its bar (a click sets the color), its title bar moves every node in it, a node dragged out of the frame leaves the group and one dropped inside another group's frame joins it (a group left with no member is removed), and the frame grows in steps of 16 units.
+
+![A muted node: hatched header, veiled body, dashed wires through it](../ux/img/u8/real_mute.png)
+
+**Mute** (`M`) bypasses nodes without deleting them. A muted node's consumers read **the first input whose type converts to its output's** (a `Mul` passes `a`, or `b` when `a` is not wired), a muted `Const` becomes a zero, and a node nothing can pass through (a texture sample: a `vec2` is not a `vec4`) refuses with a message (`Sample Texture2d can't be muted: no input passes through`). It is **graph semantics**, not view state: it changes the generated text, is saved in the file (`mute: true`) and is one undo step; the node shows a hatched header with a mute icon, a veiled body and dashed wires. Output nodes cannot be muted.
+
+![The texture chain before and after Tidy](../ux/img/u8/real_tidy-texture-chain.png)
+
+**Tidy** (`Shift+T`, the toolbar, the canvas menu) lays the graph out in columns by the longest path from the sources (sources at the left, output nodes in the last column), orders each column to reduce crossings, keeps the members of a group together, leaves 80 units between columns and 32 between nodes, and snaps to the grid. It never overlaps two nodes, applying it twice changes nothing more, it is one undo step and it moves the boxes in 220 ms (at once under reduced motion). With two or more nodes selected it tidies those and keeps their top left corner. **Straighten** (`Shift+S`) moves each selected node vertically so its output row is level with the input row of the node it feeds.
+
+**Surface Output** groups its ports under captions: **SURFACE** (`base_color`, `normal`, `metallic`, `roughness`, `emissive`, `occlusion`, `alpha`), **FEATURES** (the ports of the features the graph settings turn on; `OFF` otherwise) and **+ N more ports** for the rest; a click on that row opens them, and a port with a wire is always shown.
+
+**Documentation and keys.** `F1` on a node (or the **docs** link and the `...` menu of the inspector's header card) shows its description, the signature with defaults and the WESL path of a library function; `?` shows the shortcuts of the key map in use. Double click a **subgraph** node to enter it: the toolbar's breadcrumb gains the parent (`rock_graph >`), a click on it or `Esc` returns. The inspector marks a value that is not the default with a dot and a reset arrow (a label, a muted node, a constant on a port), shows the conversion of a wire as `v4->v3`, and the drawer's problem rows have a fix button when the editor can offer one (`Fix: use xy` for a swizzle mask that mixes letters of the two sets).
 
 ### Build a material
 
@@ -621,7 +641,12 @@ The full table is in [the inspector guide](inspector.md#keys-and-gestures). The 
 | drag from a port, drop on empty canvas | connect, or search a node that fits the type |
 | middle drag (it glides on release), Space + drag, wheel (eased) | pan, zoom |
 | `F`, `A` | frame the selection, frame all |
-| `Delete`, Cmd + `D`, Cmd + `G`, `N` | delete, duplicate, group, a note |
+| `Delete`, Cmd + `D`, Cmd + `G`, Cmd + Shift + `G`, `N` | delete, duplicate, group, ungroup, a note |
+| `M` | **mute** the selection (bypass: the node passes its first fitting input through); `M` again brings it back |
+| `Shift` + `T`, `Shift` + `S` | **Tidy** (columns, sources at the left, no overlaps; one undo step) and **Straighten** (each selected node's output row level with the row it feeds) |
+| double click a title, `F2` | rename in place (a note: edit its text; `Enter` is a new line, Cmd + `Enter` commits; `Esc` cancels) |
+| `F1`, `?` | the selected node's documentation, the shortcuts of the key map in use |
+| Cmd + `K`, "Key map: ..." or Settings | the **Blender** and **Unity Shader Graph** key maps (they add keys, never remove a default) |
 | Cmd + `C`, `X`, `V` | copy, cut, paste (a RON fragment, also across graphs and processes) |
 | Cmd + `Z`, Cmd + Shift + `Z` | undo, redo (100 steps, a drag is one) |
 | Cmd + `S` | save |
