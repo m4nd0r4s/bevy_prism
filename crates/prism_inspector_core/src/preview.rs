@@ -15,6 +15,7 @@
 use bevy::asset::{RenderAssetUsages, UntypedAssetId};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, ImageRenderTarget, RenderTarget};
+use bevy::ecs::message::MessageCursor;
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension};
@@ -679,24 +680,41 @@ pub(crate) fn set_background(world: &mut World, background: PreviewBackground) {
     world.insert_resource(p);
 }
 
+/// Where `drive_camera` is in the asset events of the two kinds of material.
+type AssetCursors = (
+    MessageCursor<AssetEvent<prism_asset::DynamicSurfaceMaterial>>,
+    MessageCursor<AssetEvent<StandardMaterial>>,
+);
+
+fn moved_dyn(e: &AssetEvent<prism_asset::DynamicSurfaceMaterial>) -> bool {
+    matches!(e, AssetEvent::Modified { .. } | AssetEvent::Added { .. })
+}
+
+fn moved_std(e: &AssetEvent<StandardMaterial>) -> bool {
+    matches!(e, AssetEvent::Modified { .. } | AssetEvent::Added { .. })
+}
+
 /// Decides whether the preview camera is on. A preview that is not on demand follows its status
 /// (the Materials panel's); one that is draws for [`AWAKE_FRAMES`] after anything woke it, and the
 /// frames count down here. Asset changes (a value of the material, a rebuilt graph) wake it.
 pub(crate) fn drive_camera(
     mut preview: ResMut<MaterialPreview>,
-    dynamic: Option<Res<Assets<prism_asset::DynamicSurfaceMaterial>>>,
-    standard: Option<Res<Assets<StandardMaterial>>>,
+    dynamic: Option<Res<Messages<AssetEvent<prism_asset::DynamicSurfaceMaterial>>>>,
+    standard: Option<Res<Messages<AssetEvent<StandardMaterial>>>>,
+    mut cursors: Local<AssetCursors>,
     mut cameras: Query<&mut Camera, With<PreviewEntity>>,
-    mut backdrop_ready: Local<Option<PreviewBackground>>,
 ) {
-    let _ = &mut backdrop_ready;
     let showing = preview.status == PreviewStatus::Showing;
-    if preview.on_demand && showing {
-        let changed = dynamic.as_ref().is_some_and(|a| a.is_changed())
-            || standard.as_ref().is_some_and(|a| a.is_changed());
-        if changed && preview.awake < AWAKE_FRAMES {
-            preview.awake = AWAKE_FRAMES;
-        }
+    // A value or a rebuilt material (an asset event; `Assets::is_changed` is true every frame,
+    // the events are the only quiet signal). An app without the asset has no events to read.
+    let changed = dynamic
+        .as_ref()
+        .is_some_and(|m| cursors.0.read(m).any(moved_dyn))
+        | standard
+            .as_ref()
+            .is_some_and(|m| cursors.1.read(m).any(moved_std));
+    if preview.on_demand && showing && changed && preview.awake < AWAKE_FRAMES {
+        preview.awake = AWAKE_FRAMES;
     }
     let on = showing && (!preview.on_demand || preview.awake > 0);
     if preview.on_demand && preview.awake > 0 {

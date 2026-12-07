@@ -74,7 +74,7 @@ impl std::fmt::Debug for BoxControl {
 
 /// A category as the box shows it: the color token of its header and its icon.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Category {
+pub(crate) struct Category {
     pub token: ThemeToken,
     pub icon: Icon,
     /// The category's name (the library's own, or the built-in group's).
@@ -362,7 +362,7 @@ pub fn library_category(category: &str) -> (ThemeToken, Icon) {
 
 /// The category of a node (§4.2): the token whose hue tints its header and the icon in it. A
 /// library function takes its own category from the library's metadata.
-pub(super) fn category_of(op: &Op, lib: &prism_nodes::NodeLibrary) -> Category {
+pub(crate) fn category_of(op: &Op, lib: &prism_nodes::NodeLibrary) -> Category {
     let mut name = String::new();
     let (cat, icon) = match op {
         o if o.is_output() => (token::CATEGORY_OUTPUT, Icon::Cube),

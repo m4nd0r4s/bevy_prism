@@ -307,6 +307,12 @@ fn ui_prefs_round_trip() {
             .into_iter()
             .collect(),
         do_not_disturb: true,
+        graph_blackboard_w: 300.0,
+        graph_blackboard_open: false,
+        graph_drawer_h: 220.0,
+        graph_drawer_open: false,
+        graph_drawer_tab: "code".into(),
+        graph_overlay_mode: true,
         recents: vec!["panel.nodes".into()],
         usage: [("panel.nodes".to_string(), 3)].into_iter().collect(),
     };

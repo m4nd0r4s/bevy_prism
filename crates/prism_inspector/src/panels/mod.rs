@@ -439,8 +439,14 @@ fn on_item_picked(
     mut commands: Commands,
 ) {
     if let Ok(p) = pages.get(ev.entity) {
-        let (panel, index) = (p.0, ev.index as u64);
-        commands.queue(move |w: &mut World| select_row(w, panel, index));
+        let (panel, index, activate) = (p.0, ev.index as u64, ev.activate);
+        commands.queue(move |w: &mut World| {
+            select_row(w, panel, index);
+            // A double click or `Enter` on a graph opens its workspace.
+            if activate && panel == Panel::Nodes {
+                w.write_message(nodes::NodesUiCommand::OpenCanvas);
+            }
+        });
     }
 }
 
@@ -491,7 +497,6 @@ pub(crate) fn build(app: &mut App) {
                 buffers::update,
                 textures::update,
                 graph::update,
-                nodes::update,
                 errors::update,
                 save_as::update,
             )

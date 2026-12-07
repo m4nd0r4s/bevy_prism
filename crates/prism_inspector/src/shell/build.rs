@@ -500,6 +500,7 @@ pub(crate) fn sync_layout(
     computed: Query<&ComputedNode>,
     mut nodes: Query<&mut Node>,
     mut colors: Query<&mut BackgroundColor>,
+    workspace: Option<Res<crate::panels::nodes::NodesUi>>,
 ) {
     let Some(e) = ui.ui else { return };
     let set = |n: &mut Node, f: &dyn Fn(&mut Node)| {
@@ -577,7 +578,20 @@ pub(crate) fn sync_layout(
         } else {
             metrics.zone_width + 12.0
         },
-        bottom: STATUS_H + 12.0,
+        // Above the workspace's drawer when it is open: a toast over the drawer's buttons ("Select
+        // node", a fix) would sit on them until it is dismissed.
+        bottom: STATUS_H
+            + 12.0
+            + workspace.as_ref().map_or(0.0, |w| {
+                if w.canvas_open
+                    && w.drawer_open
+                    && w.mode == crate::panels::nodes::WorkspaceMode::Workspace
+                {
+                    w.drawer_h + 4.0
+                } else {
+                    0.0
+                }
+            }),
     };
     if *anchor != want {
         *anchor = want;

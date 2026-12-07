@@ -924,6 +924,11 @@ impl GraphPreviews {
         self.sphere_error.as_deref()
     }
 
+    /// [`look`](Self::look) of the node `id` of `graph`, `None` when it has no such node.
+    pub fn look_of(&self, path: &str, graph: &prism_nodes::Graph, id: &str) -> Option<NodeLook> {
+        graph.node(id).map(|n| self.look(path, graph, n))
+    }
+
     /// Everything the canvas draws for `node`'s preview.
     pub fn look(
         &self,

@@ -69,6 +69,18 @@ pub struct UiPrefs {
     pub sub_tabs: BTreeMap<String, String>,
     /// Silences info and success toasts (§3.6); warnings and errors still show.
     pub do_not_disturb: bool,
+    /// The graph workspace's blackboard: its width, logical px (U7).
+    pub graph_blackboard_w: f32,
+    /// The blackboard shows.
+    pub graph_blackboard_open: bool,
+    /// The graph workspace's drawer height, logical px.
+    pub graph_drawer_h: f32,
+    /// The drawer shows.
+    pub graph_drawer_open: bool,
+    /// The drawer's tab (`problems`, `code`, `history`).
+    pub graph_drawer_tab: String,
+    /// The graph workspace is in Overlay mode (the canvas alone, over the scene).
+    pub graph_overlay_mode: bool,
     /// The commands run last from the palette, newest first (ids).
     pub recents: Vec<String>,
     /// How often each command ran from the palette (ids), for "the most used".
@@ -97,6 +109,12 @@ impl Default for UiPrefs {
             last_panel: String::new(),
             sub_tabs: BTreeMap::new(),
             do_not_disturb: false,
+            graph_blackboard_w: 260.0,
+            graph_blackboard_open: true,
+            graph_drawer_h: 180.0,
+            graph_drawer_open: true,
+            graph_drawer_tab: "problems".into(),
+            graph_overlay_mode: false,
             recents: Vec::new(),
             usage: BTreeMap::new(),
         }

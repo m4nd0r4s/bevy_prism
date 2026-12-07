@@ -189,7 +189,6 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
         let (cols, widths) = panels::list_columns(p);
         let rows = match p {
             Panel::Graph => 4,
-            Panel::Nodes => 6,
             // A handful of module assets: the fields need the room.
             Panel::Particles | Panel::Vfx => 3,
             _ => LIST_ROWS,
@@ -215,6 +214,17 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
                 panels::particles::list_chips(),
                 4,
                 "modules",
+            ),
+            // The Graphs list (U7): the same list as Materials'.
+            Panel::Nodes => spawn_item_list(
+                &mut c,
+                &fonts,
+                scroll,
+                "graphs.list",
+                Pillar::Graph,
+                panels::nodes::graphs::list_chips(),
+                6,
+                "graphs",
             ),
             _ => {
                 let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);

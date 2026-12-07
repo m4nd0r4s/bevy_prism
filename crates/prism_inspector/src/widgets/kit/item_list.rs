@@ -173,6 +173,9 @@ pub struct ItemPicked {
     pub entity: Entity,
     /// The index into [`ItemList::rows`].
     pub index: usize,
+    /// The row was **activated**: a double click, `Enter` or `Space` (an arrow key or a single
+    /// click only selects).
+    pub activate: bool,
 }
 
 /// A slot's row.
@@ -518,16 +521,17 @@ pub(super) fn on_click(
     }
     let Ok(s) = slots.get(ev.entity) else { return };
     ev.propagate(false);
-    pick(s, &lists, &mut commands);
+    pick(s, &lists, &mut commands, ev.count >= 2);
 }
 
-fn pick(s: &ItemSlot, lists: &Query<&ItemList>, commands: &mut Commands) {
+fn pick(s: &ItemSlot, lists: &Query<&ItemList>, commands: &mut Commands, activate: bool) {
     if let Ok(l) = lists.get(s.list)
         && let Some(Some(index)) = l.shown.get(s.slot)
     {
         commands.trigger(ItemPicked {
             entity: s.list,
             index: *index,
+            activate,
         });
     }
 }
@@ -546,7 +550,7 @@ pub(super) fn on_key(
     match ev.input.logical_key {
         Key::Enter | Key::Space => {
             ev.propagate(false);
-            pick(s, &lists, &mut commands);
+            pick(s, &lists, &mut commands, true);
         }
         Key::ArrowDown | Key::ArrowUp => {
             // The neighbor in the shown window is picked (the list follows the host's selection).
@@ -561,6 +565,7 @@ pub(super) fn on_key(
                 commands.trigger(ItemPicked {
                     entity: s.list,
                     index: *index,
+                    activate: false,
                 });
             }
         }

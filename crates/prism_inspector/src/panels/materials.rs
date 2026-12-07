@@ -162,6 +162,10 @@ pub enum GlassChip {
     Light,
     /// Bigger or smaller preview.
     Expand,
+    /// The background picker (the graph workspace's main preview).
+    Background,
+    /// The size of the main preview: small, medium, large.
+    Size,
 }
 
 /// The text with the number of modified fields in the header card.
@@ -786,7 +790,7 @@ fn line_text(
 
 /// The glass chip over the preview: a small dark pill with an icon and a label.
 #[allow(clippy::too_many_arguments)]
-fn glass_chip(
+pub(crate) fn glass_chip(
     commands: &mut Commands,
     theme: &PrismTheme,
     parent: Entity,
@@ -856,7 +860,7 @@ fn glass_chip(
     e
 }
 
-fn mesh_icon(s: PreviewScene) -> Icon {
+pub(crate) fn mesh_icon(s: PreviewScene) -> Icon {
     match s {
         PreviewScene::Sphere => Icon::Sphere,
         PreviewScene::Cube => Icon::Cube,
@@ -1900,14 +1904,20 @@ pub(crate) fn on_glass_click(
             let mut st = w.resource_mut::<MaterialsPanel>();
             st.preview_big = !st.preview_big;
         }
-        GlassChip::Mesh | GlassChip::Light => open_glass_menu(w, e, kind),
+        GlassChip::Size => {
+            let mut st = w.resource_mut::<super::nodes::main_preview::MainPreviewState>();
+            st.size = st.size.next();
+        }
+        GlassChip::Mesh | GlassChip::Light | GlassChip::Background => {
+            open_glass_menu(w, e, kind);
+        }
     });
 }
 
 fn open_glass_menu(world: &mut World, chip: Entity, kind: GlassChip) {
-    let (current_scene, current_light) = {
+    let (current_scene, current_light, current_bg) = {
         let p = world.resource::<MaterialPreview>();
-        (p.scene, p.light)
+        (p.scene, p.light, p.background)
     };
     let items: Vec<MenuItem> = match kind {
         GlassChip::Mesh => PreviewScene::ALL
@@ -1917,6 +1927,16 @@ fn open_glass_menu(world: &mut World, chip: Entity, kind: GlassChip) {
                 MenuEntry::new(format!("mesh.{i}"), s.label())
                     .icon(mesh_icon(*s))
                     .checked(*s == current_scene)
+                    .into()
+            })
+            .collect(),
+        GlassChip::Background => prism_inspector_core::PreviewBackground::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                MenuEntry::new(format!("bg.{i}"), b.label())
+                    .icon(Icon::Frame)
+                    .checked(*b == current_bg)
                     .into()
             })
             .collect(),
@@ -1976,5 +1996,13 @@ pub(crate) fn on_glass_menu(
         && let Some(l) = PreviewLight::ALL.get(i)
     {
         out.write(InspectorCommand::PreviewLight(*l));
+    }
+    if let Some(i) = ev
+        .id
+        .strip_prefix("bg.")
+        .and_then(|s| s.parse::<usize>().ok())
+        && let Some(b) = prism_inspector_core::PreviewBackground::ALL.get(i)
+    {
+        out.write(InspectorCommand::PreviewBackground(*b));
     }
 }

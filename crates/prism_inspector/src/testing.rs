@@ -881,6 +881,7 @@ fn logical_key(code: KeyCode) -> (Key, Option<&'static str>) {
         KeyCode::Digit7 => digit(7),
         KeyCode::Digit8 => digit(8),
         KeyCode::Digit9 => digit(9),
+        KeyCode::Backslash => (Key::Character("\\".into()), Some("\\")),
         other => panic!("testing::logical_key: add {other:?}"),
     }
 }
