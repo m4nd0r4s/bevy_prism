@@ -16,7 +16,7 @@
 //!
 //! | Part | Module |
 //! |---|---|
-//! | the six groups of panels, the layout, the actions | this module |
+//! | the groups and the pages (a host adds its own), the layout, the actions | this module, [`registry`] |
 //! | the tree: zone, header, tabs, host, drawer, status bar | [`build`] |
 //! | the pages: built one at a time, behind a skeleton, freed when left or closed | [`pages`] |
 //! | tab strip, sub-tabs and breadcrumb: state, badges, label rules by width | [`strip`] |
@@ -24,7 +24,7 @@
 //! | the bottom drawer | [`drawer`] |
 //! | commands (`CommandRegistry`) and the palette | [`commands`], [`palette`] |
 //! | settings and the notification center | [`popovers`] |
-//! | the keys (`Ctrl+1..6`, `Ctrl+Tab`, `Cmd+K`) | [`keys`] |
+//! | the keys (`Ctrl+1..9`, `Ctrl+Tab`, `Cmd+K`, a page's own) | [`keys`] |
 //!
 //! **The inspector is free while it is closed** (§7.1): closing despawns the whole tree, the
 //! pages and the popups; opening builds the shell at once and the active page over the next
@@ -40,16 +40,22 @@ pub mod notify;
 pub mod pages;
 pub mod palette;
 pub mod popovers;
+pub mod registry;
 pub mod status;
 pub mod strip;
+
+use std::collections::HashMap;
 
 use bevy::picking::events::PointerClick;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 
-use crate::fonts::Icon;
-use crate::panels::{InspectorUi, InspectorUiCommand, PANELS, Panel};
-use crate::theme::{DRAWER_HEIGHT, Pillar, PrismTheme, UiPrefs, ZONE_WIDTH};
+use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
+use crate::theme::{DRAWER_HEIGHT, PrismTheme, UiPrefs, ZONE_WIDTH};
+pub use registry::{
+    BuildFn, Chord, Group, GroupSpec, HostPageBody, Page, PageRegistry, PageStatus, RegisterPage,
+};
+
 use crate::widgets::kit::{KitGate, ToastAnchor, Toasts};
 
 /// Brackets the inspector's own systems (the shell's chain, the panels' updates, the kit's
@@ -129,101 +135,6 @@ pub const LABELS_ALL: f32 = 520.0;
 /// is icons only (the labels are tooltips).
 pub const LABELS_ACTIVE: f32 = 400.0;
 
-/// One of the six groups of panels (§3.2): a tab each, with sub-tabs where the group has more than
-/// one page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Group {
-    /// Materials.
-    Materials,
-    /// Textures.
-    Textures,
-    /// Compute: jobs, buffers and the dependency graph.
-    Compute,
-    /// Nodes: the shader graphs.
-    Nodes,
-    /// VFX: effects and particle modules.
-    Vfx,
-    /// Problems: the errors.
-    Problems,
-}
-
-impl Group {
-    /// All six, in tab order (`Ctrl+1` to `Ctrl+6`).
-    pub const ALL: [Group; 6] = [
-        Group::Materials,
-        Group::Textures,
-        Group::Compute,
-        Group::Nodes,
-        Group::Vfx,
-        Group::Problems,
-    ];
-
-    /// The tab's label.
-    pub const fn title(self) -> &'static str {
-        match self {
-            Group::Materials => "Materials",
-            Group::Textures => "Textures",
-            Group::Compute => "Compute",
-            Group::Nodes => "Nodes",
-            Group::Vfx => "VFX",
-            Group::Problems => "Problems",
-        }
-    }
-
-    /// The tab's icon.
-    pub const fn icon(self) -> Icon {
-        match self {
-            Group::Materials => Icon::Materials,
-            Group::Textures => Icon::Textures,
-            Group::Compute => Icon::Compute,
-            Group::Nodes => Icon::Nodes,
-            Group::Vfx => Icon::Vfx,
-            Group::Problems => Icon::Problems,
-        }
-    }
-
-    /// The pillar whose accent the group wears.
-    pub const fn pillar(self) -> Pillar {
-        match self {
-            Group::Materials => Pillar::Materials,
-            Group::Textures | Group::Problems => Pillar::Tools,
-            Group::Compute => Pillar::Compute,
-            Group::Nodes => Pillar::Graph,
-            Group::Vfx => Pillar::Vfx,
-        }
-    }
-
-    /// The pages (sub-tabs) of the group, the first being the one it opens on.
-    pub const fn pages(self) -> &'static [Panel] {
-        match self {
-            Group::Materials => &[Panel::Materials],
-            Group::Textures => &[Panel::Textures],
-            Group::Compute => &[Panel::Compute, Panel::Buffers, Panel::Graph],
-            Group::Nodes => &[Panel::Nodes],
-            Group::Vfx => &[Panel::Vfx, Panel::Particles],
-            Group::Problems => &[Panel::Errors],
-        }
-    }
-
-    /// The group a page belongs to.
-    pub fn of(panel: Panel) -> Group {
-        Group::ALL
-            .into_iter()
-            .find(|g| g.pages().contains(&panel))
-            .unwrap_or(Group::Materials)
-    }
-
-    /// Position in [`Group::ALL`].
-    pub fn index(self) -> usize {
-        Group::ALL.iter().position(|g| *g == self).unwrap_or(0)
-    }
-
-    /// The key that opens it: `Ctrl+1` to `Ctrl+6`.
-    pub fn shortcut(self) -> String {
-        format!("Ctrl+{}", self.index() + 1)
-    }
-}
-
 /// A tab of the bottom drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DrawerTab {
@@ -283,51 +194,99 @@ pub struct ShellLayout {
     pub drawer_tab: DrawerTab,
     /// The camera viewport is inset to the area the zone leaves free (off: the zone overlays).
     pub inset_viewport: bool,
-    /// The page each group opens on (its last sub-tab).
-    pub sub_tabs: [Panel; 6],
+    /// The page each group opens on (its last sub-tab); a group that is not here opens on its
+    /// first page.
+    pub sub_tabs: HashMap<Group, Panel>,
 }
 
 impl Default for ShellLayout {
     fn default() -> Self {
-        Self::from_prefs(&UiPrefs::default())
+        Self::from_prefs(&UiPrefs::default(), &PageRegistry::default())
     }
 }
 
 impl ShellLayout {
-    /// The layout the prefs describe.
-    pub fn from_prefs(p: &UiPrefs) -> Self {
-        let mut sub_tabs = Group::ALL.map(|g| g.pages()[0]);
-        for g in Group::ALL {
-            if let Some(name) = p.sub_tabs.get(g.title())
-                && let Some(page) = g.pages().iter().find(|pg| pg.title() == name)
-            {
-                sub_tabs[g.index()] = *page;
-            }
-        }
-        Self {
+    /// The layout the prefs describe, for the pages `registry` has now. A saved sub-tab names a
+    /// page by its id (an older file: by its title); one no registered page answers to is left
+    /// out, so the group opens on its first page.
+    pub fn from_prefs(p: &UiPrefs, registry: &PageRegistry) -> Self {
+        let mut l = Self {
             width: p.zone_width.clamp(ZONE_WIDTH.0, ZONE_WIDTH.1),
             maximized: false,
             drawer_open: p.drawer_open,
             drawer_height: p.drawer_height.clamp(DRAWER_HEIGHT.0, DRAWER_HEIGHT.1),
             drawer_tab: DrawerTab::from_id(&p.drawer_tab),
             inset_viewport: p.inset_viewport,
-            sub_tabs,
+            sub_tabs: HashMap::new(),
+        };
+        l.adopt_sub_tabs(p, registry);
+        l
+    }
+
+    /// Takes the saved sub-tab of every group that has none yet and whose saved page is
+    /// registered (called again when the registry changes: a host registers after the layout was
+    /// read).
+    pub fn adopt_sub_tabs(&mut self, p: &UiPrefs, registry: &PageRegistry) {
+        for g in registry.groups() {
+            if self.sub_tabs.contains_key(&g) {
+                continue;
+            }
+            let saved = p
+                .sub_tabs
+                .get(g.id())
+                .or_else(|| p.sub_tabs.get(registry.group_title(g)))
+                .or_else(|| {
+                    p.sub_tabs
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(g.id()))
+                        .map(|(_, v)| v)
+                });
+            if let Some(page) = saved
+                .and_then(|name| registry.find_page(name))
+                .filter(|page| registry.group_of(*page) == g)
+            {
+                self.sub_tabs.insert(g, page);
+            }
         }
     }
 
+    /// The page group `g` opens on: the one it was left on, else its first.
+    pub fn sub_tab(&self, g: Group, registry: &PageRegistry) -> Option<Panel> {
+        self.sub_tabs
+            .get(&g)
+            .copied()
+            .filter(|p| registry.group_of(*p) == g)
+            .or_else(|| registry.pages_of(g).first().copied())
+    }
+
     /// Writes the layout into the prefs (only the fields that differ, so an idle layout does not
-    /// flag the prefs as changed).
-    pub fn write_prefs(&self, p: &mut UiPrefs, panel: Panel) {
+    /// flag the prefs as changed). Saved sub-tabs and panels that no registered page answers to
+    /// are kept as they are.
+    pub fn write_prefs(&self, p: &mut UiPrefs, panel: Panel, registry: &PageRegistry) {
         let mut next = p.clone();
         next.zone_width = self.width;
         next.drawer_open = self.drawer_open;
         next.drawer_height = self.drawer_height;
         next.drawer_tab = self.drawer_tab.id().into();
         next.inset_viewport = self.inset_viewport;
-        next.last_panel = panel.title().into();
-        for g in Group::ALL {
-            next.sub_tabs
-                .insert(g.title().into(), self.sub_tabs[g.index()].title().into());
+        next.last_panel = panel.id().into();
+        for g in registry.groups() {
+            // A group with a page the layout holds writes it; one without writes its first page
+            // only if the file has nothing for it (an entry no registered page answers to is
+            // kept: its host may register it again).
+            let held = self
+                .sub_tabs
+                .get(&g)
+                .copied()
+                .filter(|p| registry.group_of(*p) == g);
+            let page = held.or_else(|| {
+                (!next.sub_tabs.contains_key(g.id()))
+                    .then(|| registry.pages_of(g).first().copied())
+                    .flatten()
+            });
+            if let Some(page) = page {
+                next.sub_tabs.insert(g.id().into(), page.id().into());
+            }
         }
         if next != *p {
             *p = next;
@@ -375,8 +334,6 @@ pub struct ShellEntities {
     pub pill: Entity,
     /// The tab strip (a `TabList`).
     pub tabs: Entity,
-    /// The six group tabs.
-    pub group_tabs: [Entity; 6],
     /// The sub-tab strip's row (hidden when the group has one page).
     pub sub_row: Entity,
     /// The sub-tab strip (a `TabList`).
@@ -389,7 +346,6 @@ pub struct ShellEntities {
     pub drawer: Entity,
     /// The status bar.
     pub status: Entity,
-    pub(crate) pages: [Option<PageEntities>; PANELS],
 }
 
 /// What a click on a piece of the shell's chrome does ([`ShellButton`]).
@@ -433,6 +389,8 @@ pub struct ShellButton(pub ShellAction);
 pub struct ShellState {
     /// Rebuild the whole tree (the density or the palette changed).
     pub(crate) rebuild: bool,
+    /// What the registry looked like when the tree was built ([`PageRegistry::stamp`]).
+    pub(crate) registry_stamp: u64,
     /// The page whose container is built next frame (its skeleton shows).
     pub(crate) pending: Option<Panel>,
     /// The skeleton in the host.
@@ -475,15 +433,27 @@ pub fn run_action(world: &mut World, action: ShellAction) {
 
 /// Shows page `p` (opens the inspector if it is closed) and remembers it as its group's sub-tab.
 pub fn show_panel(world: &mut World, p: Panel) {
+    let Some(g) = world
+        .resource::<PageRegistry>()
+        .has_page(p)
+        .then(|| world.resource::<PageRegistry>().group_of(p))
+    else {
+        warn!("show_panel: no page {:?} is registered", p.id());
+        return;
+    };
     build::set_open(world, true);
-    world.resource_mut::<ShellLayout>().sub_tabs[Group::of(p).index()] = p;
+    world.resource_mut::<ShellLayout>().sub_tabs.insert(g, p);
     world.resource_mut::<InspectorUi>().panel = p;
 }
 
 /// Shows a group on its remembered sub-tab.
 pub fn show_group(world: &mut World, g: Group) {
-    let p = world.resource::<ShellLayout>().sub_tabs[g.index()];
-    show_panel(world, p);
+    let p = world
+        .resource::<ShellLayout>()
+        .sub_tab(g, world.resource::<PageRegistry>());
+    if let Some(p) = p {
+        show_panel(world, p);
+    }
 }
 
 /// Handles the commands that are the shell's own. Returns whether it did.
@@ -574,10 +544,14 @@ fn update_gate(ui: Res<InspectorUi>, toasts: Res<Toasts>, mut gate: ResMut<KitGa
 
 /// Registers the shell. Called by [`InspectorPlugin`](crate::InspectorPlugin).
 pub(crate) fn build_plugin(app: &mut App) {
+    // The registry first: a host may have registered pages already, and Prism's pages must come
+    // first whichever side got here first.
+    app.init_resource::<PageRegistry>()
+        .init_resource::<PageStatus>();
     let prefs = app.world().get_resource::<UiPrefs>().cloned();
     let layout = prefs
         .as_ref()
-        .map(ShellLayout::from_prefs)
+        .map(|p| ShellLayout::from_prefs(p, app.world().resource::<PageRegistry>()))
         .unwrap_or_default();
     app.insert_resource(layout)
         .init_resource::<ShellState>()
@@ -597,6 +571,14 @@ pub(crate) fn build_plugin(app: &mut App) {
             ui_span_begin.in_set(UiSpan::Begin).run_if(shell_open),
         )
         .add_systems(Update, ui_span_end.in_set(UiSpan::End).run_if(shell_open))
+        // A page or a group was registered (at start-up, or while running): read the saved
+        // sub-tabs for it, and make the tab strip again if it is built.
+        .add_systems(
+            Update,
+            adopt_registry
+                .run_if(resource_changed::<PageRegistry>)
+                .before(prism_inspector_core::InspectorSystems::Commands),
+        )
         // Closed means free: the kit's systems wait for the gate.
         .insert_resource(KitGate(false))
         .add_observer(on_button_click)
@@ -650,4 +632,29 @@ pub(crate) fn build_plugin(app: &mut App) {
         );
     popovers::build(app);
     commands::register_defaults(app);
+    // The palette's commands for the pages registered so far (Prism's, and a host's).
+    registry::sync_commands(app.world_mut());
+}
+
+/// The registry changed: the layout takes the saved sub-tabs of the new pages, and a built shell
+/// is made again (the tab strip and the sub-tab slots come from the registry).
+fn adopt_registry(world: &mut World) {
+    let prefs = world.get_resource::<UiPrefs>().cloned();
+    if let Some(prefs) = prefs {
+        let mut layout = world.resource_mut::<ShellLayout>().clone();
+        layout.adopt_sub_tabs(&prefs, world.resource::<PageRegistry>());
+        if *world.resource::<ShellLayout>() != layout {
+            *world.resource_mut::<ShellLayout>() = layout;
+        }
+    }
+    registry::sync_commands(world);
+    // The first frame counts as a change too: a shell that is not built has nothing to redo, and
+    // one that is built from the same registry does not need to be.
+    if world.resource::<InspectorUi>().ui.is_some() && !world.resource::<ShellState>().rebuild {
+        let built = world.resource::<ShellState>().registry_stamp;
+        let now = world.resource::<PageRegistry>().stamp();
+        if built != now {
+            world.resource_mut::<ShellState>().rebuild = true;
+        }
+    }
 }

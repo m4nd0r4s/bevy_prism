@@ -13,6 +13,11 @@
 //!
 //! A page that was despawned and is built again bumps its epoch ([`InspectorUi::epoch`]); a panel
 //! system that caches what it built (`Local`) compares the epoch and forgets the cache.
+//!
+//! The same three frames hold for a page a host registered ([`Page::body`](super::Page::body)):
+//! its container is a plain column marked [`HostPageBody`], and the host's function is called with
+//! it in frame 3, when the page is ready; leaving the page despawns the container and with it
+//! whatever the host built.
 
 use bevy::ecs::template::EntityTemplate;
 use bevy::ecs::world::CommandQueue;
@@ -20,9 +25,10 @@ use bevy::feathers::controls::FeathersScrollbar;
 use bevy::prelude::*;
 use bevy::ui_widgets::{ControlOrientation, ScrollArea};
 
-use super::{PageEntities, ShellState};
-use crate::panels::{self, InspectorUi, LIST_ROWS, Panel};
-use crate::theme::{Pillar, PrismTheme};
+use super::registry::{ItemsSpec, ListSpec, PageBody};
+use super::{HostPageBody, PageEntities, PageRegistry, ShellState};
+use crate::panels::{self, InspectorUi, Panel};
+use crate::theme::PrismTheme;
 use crate::widgets::kit::{spawn_item_list, spawn_skeleton};
 use crate::widgets::style::{column, row};
 use crate::widgets::virtual_table::{RowActivated, spawn_virtual_table};
@@ -34,31 +40,46 @@ pub struct PageSkeleton;
 /// Moves the pages along: despawns the ones that are not shown, shows a skeleton, builds the
 /// container of the wanted page, then lets its panel fill it.
 pub(crate) fn drive(world: &mut World) {
-    let Some(mut ents) = world.resource::<InspectorUi>().ui else {
+    if world.resource::<InspectorUi>().ui.is_none() {
         return;
-    };
+    }
+    let host = world.resource::<InspectorUi>().ui.map(|u| u.host);
+    let Some(host) = host else { return };
     let wanted = world.resource::<InspectorUi>().panel;
     // Pages that are not the wanted one go.
-    for p in Panel::ALL {
-        if p != wanted
-            && let Some(page) = ents.pages[p.index()].take()
+    let gone: Vec<Panel> = world
+        .resource::<InspectorUi>()
+        .pages
+        .keys()
+        .copied()
+        .filter(|p| *p != wanted)
+        .collect();
+    for p in gone {
+        if let Some(page) = world.resource_mut::<InspectorUi>().pages.remove(&p)
             && let Ok(e) = world.get_entity_mut(page.body)
         {
             e.despawn();
         }
     }
+    if !world.resource::<PageRegistry>().has_page(wanted) {
+        return;
+    }
     let state_pending = world.resource::<ShellState>().pending;
+    let existing = world.resource::<InspectorUi>().pages.get(&wanted).copied();
     let mut hooks = false;
-    match ents.pages[wanted.index()] {
+    match existing {
         None => {
             if state_pending == Some(wanted) {
                 // The container, hidden: the skeleton stays until the page can be filled.
-                let page = build_page(world, wanted, ents.host);
-                ents.pages[wanted.index()] = Some(page);
+                let page = build_page(world, wanted, host);
+                world
+                    .resource_mut::<InspectorUi>()
+                    .pages
+                    .insert(wanted, page);
                 world.resource_mut::<ShellState>().pending = None;
             } else {
                 if world.resource::<ShellState>().skeleton.is_none() {
-                    let s = spawn_page_skeleton(world, ents.host);
+                    let s = spawn_page_skeleton(world, host);
                     world.resource_mut::<ShellState>().skeleton = Some(s);
                 }
                 world.resource_mut::<ShellState>().pending = Some(wanted);
@@ -66,7 +87,10 @@ pub(crate) fn drive(world: &mut World) {
         }
         Some(mut page) if !page.ready => {
             page.ready = true;
-            ents.pages[wanted.index()] = Some(page);
+            world
+                .resource_mut::<InspectorUi>()
+                .pages
+                .insert(wanted, page);
             hooks = true;
             // The page shows, the skeleton goes: never both, never an empty body.
             if let Some(s) = world.resource_mut::<ShellState>().skeleton.take()
@@ -86,16 +110,27 @@ pub(crate) fn drive(world: &mut World) {
         if ui.ui.is_none() {
             return;
         }
-        ui.ui = Some(ents);
         if hooks {
             ui.bump_epoch(wanted);
         }
     }
     if hooks {
-        match wanted {
-            Panel::Graph => panels::graph::attach(world),
-            Panel::Nodes => panels::nodes::attach(world),
-            _ => {}
+        let (body, on_ready) = {
+            let reg = world.resource::<PageRegistry>();
+            let spec = reg.spec(wanted);
+            let build = spec.and_then(|s| match &s.body {
+                PageBody::Custom(f) => Some(f.clone()),
+                PageBody::ListDetails(_) => None,
+            });
+            (build, spec.and_then(|s| s.on_ready))
+        };
+        if let Some(build) = body
+            && let Some(page) = world.resource::<InspectorUi>().pages.get(&wanted).copied()
+        {
+            build(world, page.body);
+        }
+        if let Some(f) = on_ready {
+            f(world);
         }
     }
 }
@@ -132,9 +167,19 @@ fn spawn_page_skeleton(world: &mut World, host: Entity) -> Entity {
     root
 }
 
-/// Builds the container of page `p` under `host`: the body (a row) with the scroll area (the list
-/// and the details) and its scrollbar.
+/// Builds the container of page `p` under `host`: for one of Prism's pages the body (a row) with
+/// the scroll area (the list and the details) and its scrollbar; for a host's, a plain column the
+/// host fills.
 pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntities {
+    let registry = world.resource::<PageRegistry>();
+    let title = registry.title(p).to_string();
+    let list_spec = registry.spec(p).and_then(|s| match &s.body {
+        PageBody::ListDetails(l) => Some(l.clone()),
+        PageBody::Custom(_) => None,
+    });
+    let Some(list_spec) = list_spec else {
+        return build_custom_page(world, p, host, &title);
+    };
     let fonts = world.resource::<PrismTheme>().clone();
     let mut queue = CommandQueue::default();
     let page = {
@@ -151,7 +196,7 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
                     ..row(2.0)
                 },
                 ChildOf(host),
-                Name::new(format!("prism_inspector: panel {}", p.title())),
+                Name::new(format!("prism_inspector: panel {title}")),
             ))
             .id();
         // Wheel/trackpad scroll (`ScrollArea`) and a Feathers scrollbar (prism-0cz.53).
@@ -168,7 +213,7 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
                 },
                 ScrollArea,
                 ChildOf(body),
-                Name::new(format!("prism_inspector: scroll {}", p.title())),
+                Name::new(format!("prism_inspector: scroll {title}")),
             ))
             .id();
         c.spawn_scene(bsn! {
@@ -186,52 +231,28 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
             },
             ChildOf(body),
         ));
-        let (cols, widths) = panels::list_columns(p);
-        let rows = match p {
-            Panel::Graph => 4,
-            // A handful of module assets: the fields need the room.
-            Panel::Particles | Panel::Vfx => 3,
-            _ => LIST_ROWS,
-        };
-        let list = match p {
-            // The two panels on the Details control set have the filterable list.
-            Panel::Materials => spawn_item_list(
-                &mut c,
-                &fonts,
-                scroll,
-                "materials.list",
-                Pillar::Materials,
-                panels::materials::list_chips(),
-                5,
-                "materials",
-            ),
-            Panel::Particles => spawn_item_list(
-                &mut c,
-                &fonts,
-                scroll,
-                "particles.list",
-                Pillar::Vfx,
-                panels::particles::list_chips(),
-                4,
-                "modules",
-            ),
-            // The Graphs list (U7): the same list as Materials'.
-            Panel::Nodes => spawn_item_list(
-                &mut c,
-                &fonts,
-                scroll,
-                "graphs.list",
-                Pillar::Graph,
-                panels::nodes::graphs::list_chips(),
-                6,
-                "graphs",
-            ),
-            _ => {
-                let list = spawn_virtual_table(&mut c, &fonts, scroll, cols, widths, 0, rows);
+        let ListSpec {
+            columns,
+            widths,
+            rows,
+            items,
+            select,
+        } = list_spec;
+        let list = match items {
+            // The pages on the Details control set have the filterable list.
+            Some(ItemsSpec {
+                id,
+                pillar,
+                chips,
+                visible,
+                noun,
+            }) => spawn_item_list(&mut c, &fonts, scroll, id, pillar, chips(), visible, noun),
+            None => {
+                let list = spawn_virtual_table(&mut c, &fonts, scroll, columns, widths, 0, rows);
                 c.entity(list)
                     .observe(move |ev: On<RowActivated>, mut commands: Commands| {
                         let row = ev.row;
-                        commands.queue(move |w: &mut World| panels::select_row(w, p, row));
+                        commands.queue(move |w: &mut World| select(w, row));
                     });
                 list
             }
@@ -260,61 +281,40 @@ pub(crate) fn build_page(world: &mut World, p: Panel, host: Entity) -> PageEntit
     page
 }
 
+/// The container of a host's page: a column that fills the host, hidden until ready.
+fn build_custom_page(world: &mut World, p: Panel, host: Entity, title: &str) -> PageEntities {
+    let body = world
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                min_height: Val::Px(0.0),
+                min_width: Val::Px(0.0),
+                display: Display::None,
+                overflow: Overflow::clip(),
+                ..column(0.0)
+            },
+            HostPageBody(p),
+            ChildOf(host),
+            Name::new(format!("prism_inspector: panel {title}")),
+        ))
+        .id();
+    PageEntities {
+        body,
+        scroll: body,
+        list: body,
+        details: body,
+        ready: false,
+    }
+}
+
 /// A page's empty state (§6.1): an icon, what is missing and the next step, in place of a list of
 /// blank stripes.
 #[derive(Component)]
 pub struct PageEmpty;
 
 /// What an empty page says: `(icon, title, sentence)`.
-pub fn empty_text(p: Panel) -> (crate::fonts::Icon, &'static str, &'static str) {
-    use crate::fonts::Icon;
-    match p {
-        Panel::Materials => (
-            Icon::Materials,
-            "No materials yet",
-            "Register one with add_surface_material_asset::<T>() or load a .mat.ron.",
-        ),
-        Panel::Compute => (
-            Icon::Compute,
-            "No compute jobs are running",
-            "Jobs appear when a Dispatch entity exists.",
-        ),
-        Panel::Buffers => (
-            Icon::Buffers,
-            "No buffers",
-            "Buffers made through GpuAssets show up here.",
-        ),
-        Panel::Textures => (
-            Icon::Textures,
-            "No textures",
-            "Images in the asset store show up here.",
-        ),
-        Panel::Graph => (
-            Icon::Dependencies,
-            "Nothing scheduled this frame",
-            "Jobs and the materials that read their buffers are drawn here.",
-        ),
-        Panel::Nodes => (
-            Icon::Nodes,
-            "No graph open",
-            "Open a .pgraph or start a new one.",
-        ),
-        Panel::Errors => (
-            Icon::Success,
-            "No problems",
-            "Shaders, pipelines, GPU and jobs are being watched.",
-        ),
-        Panel::Particles => (
-            Icon::Vfx,
-            "No particle modules registered",
-            "Register one with add_particle_module::<M>().",
-        ),
-        Panel::Vfx => (
-            Icon::Vfx,
-            "No effects are playing",
-            "Spawn a VfxPlayer or an emitter.",
-        ),
-    }
+pub fn empty_text(registry: &PageRegistry, p: Panel) -> (crate::fonts::Icon, String, String) {
+    registry.empty_text(p)
 }
 
 /// Shows the empty state of the page in use while its list has no rows (after the panel has had
@@ -322,6 +322,7 @@ pub fn empty_text(p: Panel) -> (crate::fonts::Icon, &'static str, &'static str) 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn empty_states(
     ui: Res<InspectorUi>,
+    registry: Res<PageRegistry>,
     theme: Res<PrismTheme>,
     tables: Query<&crate::widgets::VirtualTable>,
     item_lists: Query<&crate::widgets::kit::ItemList>,
@@ -330,9 +331,11 @@ pub(crate) fn empty_states(
     mut commands: Commands,
     mut seen: Local<(u32, u32)>,
 ) {
-    let Some(ents) = ui.ui else { return };
+    if ui.ui.is_none() {
+        return;
+    }
     let p = ui.panel;
-    let Some(page) = ents.pages[p.index()].filter(|g| g.ready) else {
+    let Some(page) = ui.pages.get(&p).copied().filter(|g| g.ready) else {
         *seen = (0, 0);
         return;
     };
@@ -345,15 +348,15 @@ pub(crate) fn empty_states(
         || item_lists.get(page.list).is_ok_and(|l| l.rows.is_empty());
     let have = existing.iter().next();
     if empty && seen.1 >= 3 && have.is_none() {
-        let (icon, title, sentence) = empty_text(p);
+        let (icon, title, sentence) = empty_text(&registry, p);
         let root = crate::widgets::kit::spawn_empty_state(
             &mut commands,
             &theme,
             page.scroll,
-            format!("shell.empty.{}", p.title().to_ascii_lowercase()),
+            format!("shell.empty.{}", p.id().to_ascii_lowercase()),
             icon,
-            title,
-            sentence,
+            &title,
+            &sentence,
             None,
         );
         commands.entity(root).insert(PageEmpty);

@@ -18,7 +18,10 @@ use bevy::window::SystemCursorIcon;
 use prism_inspector_core::{GraphEditor, InspectorModel};
 
 use super::build::{icon_text, label};
-use super::{Group, LABELS_ACTIVE, LABELS_ALL, ShellAction, ShellButton, ShellMetrics, TABS_H};
+use super::{
+    Group, LABELS_ACTIVE, LABELS_ALL, PageRegistry, PageStatus, ShellAction, ShellButton,
+    ShellMetrics, TABS_H,
+};
 use crate::fonts::Icon;
 use crate::panels::particles::{ParticleDirty, ParticleSnapshot};
 use crate::panels::vfx::VfxSnapshot;
@@ -106,6 +109,8 @@ pub struct Refs<'a> {
     pub vfx: &'a VfxSnapshot,
     /// The particle panel's snapshot.
     pub particles: &'a ParticleSnapshot,
+    /// What a host said about its own groups and pages.
+    pub status: &'a PageStatus,
 }
 
 impl<'a> Refs<'a> {
@@ -118,6 +123,7 @@ impl<'a> Refs<'a> {
             dirty: world.resource(),
             vfx: world.resource(),
             particles: world.resource(),
+            status: world.resource(),
         }
     }
 
@@ -171,6 +177,8 @@ impl<'a> Refs<'a> {
                             .map(|x| x.name.clone())
                     })
             }),
+            // A page of a host: what it said.
+            other => self.status.selection(other),
         }
     }
 
@@ -244,6 +252,8 @@ impl<'a> Refs<'a> {
                     Badge::None
                 }
             }
+            // A group of a host: what it said.
+            other => self.status.badge(other),
         }
     }
 }
@@ -257,6 +267,7 @@ pub struct ShellData<'w> {
     dirty: Res<'w, ParticleDirty>,
     vfx: Res<'w, VfxSnapshot>,
     particles: Res<'w, ParticleSnapshot>,
+    status: Res<'w, PageStatus>,
 }
 
 impl ShellData<'_> {
@@ -269,17 +280,29 @@ impl ShellData<'_> {
             dirty: &self.dirty,
             vfx: &self.vfx,
             particles: &self.particles,
+            status: &self.status,
         }
     }
 }
 
 /// The lowercase name a `TestId` uses for a group.
 fn slug(g: Group) -> String {
-    g.title().to_ascii_lowercase()
+    g.id().to_ascii_lowercase()
 }
 
 /// Spawns a group's tab as a child of the tab list.
-pub fn spawn_group_tab(c: &mut Commands, theme: &PrismTheme, list: Entity, g: Group) -> Entity {
+pub fn spawn_group_tab(
+    c: &mut Commands,
+    theme: &PrismTheme,
+    registry: &PageRegistry,
+    list: Entity,
+    g: Group,
+) -> Entity {
+    let title = registry.group_title(g).to_string();
+    let mut tooltip = Tooltip::new(title.clone());
+    if let Some(key) = registry.group_shortcut(g) {
+        tooltip = tooltip.kbd(super::commands::display_shortcut(&key));
+    }
     let tab = c
         .spawn((
             Node {
@@ -297,26 +320,26 @@ pub fn spawn_group_tab(c: &mut Commands, theme: &PrismTheme, list: Entity, g: Gr
             Hovered::default(),
             FocusIndicator,
             EntityCursor::System(SystemCursorIcon::Pointer),
-            Tooltip::new(g.title()).kbd(super::commands::display_shortcut(&g.shortcut())),
+            tooltip,
             tid(format!("shell.tab.{}", slug(g))),
             ChildOf(list),
-            Name::new(format!("tab {}", g.title())),
+            Name::new(format!("tab {title}")),
         ))
         .id();
     let icon = c
         .spawn((
-            icon_text(theme, g.icon(), 14.0, theme.color(token::TEXT_TERTIARY)),
+            icon_text(
+                theme,
+                registry.group_icon(g),
+                14.0,
+                theme.color(token::TEXT_TERTIARY),
+            ),
             ChildOf(tab),
         ))
         .id();
     let lbl = c
         .spawn((
-            label(
-                theme,
-                g.title(),
-                TextRole::SmallStrong,
-                token::TEXT_TERTIARY,
-            ),
+            label(theme, title, TextRole::SmallStrong, token::TEXT_TERTIARY),
             ChildOf(tab),
         ))
         .id();
@@ -541,6 +564,7 @@ const PILL_COMPACT: f32 = 440.0;
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn sync(
     data: ShellData,
+    registry: Res<PageRegistry>,
     theme: Res<PrismTheme>,
     metrics: Res<ShellMetrics>,
     mut tabs: Query<(Entity, &ShellTab, &TabParts, &Hovered)>,
@@ -555,9 +579,9 @@ pub(crate) fn sync(
     let Some(e) = data.ui.ui else { return };
     let refs = data.refs();
     let page = data.ui.panel;
-    let active = Group::of(page);
+    let active = registry.group_of(page);
     let width = metrics.zone_width;
-    let accent = |g: Group| theme.color(g.pillar().accent());
+    let accent = |g: Group| theme.color(registry.group_pillar(g).accent());
 
     // ---- the group strip -------------------------------------------------------------------
     let mut active_tab = None;
@@ -599,7 +623,7 @@ pub(crate) fn sync(
             set(
                 &mut bg.0,
                 if hovered.get() && !is_active {
-                    theme.color(g.pillar().dim())
+                    theme.color(registry.group_pillar(*g).dim())
                 } else {
                     Color::NONE
                 },
@@ -669,7 +693,7 @@ pub(crate) fn sync(
     }
 
     // ---- the sub-tabs ----------------------------------------------------------------------
-    let pages = active.pages();
+    let pages = registry.pages_of(active);
     if let Ok(mut n) = nodes.get_mut(e.sub_row) {
         set(
             &mut n.display,
@@ -688,7 +712,7 @@ pub(crate) fn sync(
             if let Some(p) = want {
                 commands
                     .entity(tab)
-                    .insert(Name::new(format!("sub-tab {}", p.sub_title())));
+                    .insert(Name::new(format!("sub-tab {}", registry.sub_title(p))));
             }
         }
         if let Ok(mut n) = nodes.get_mut(tab) {
@@ -721,7 +745,8 @@ pub(crate) fn sync(
             if let Ok(mut tx) = texts.get_mut(k) {
                 set(
                     &mut tx.0,
-                    want.map(|p| p.sub_title().to_string()).unwrap_or_default(),
+                    want.map(|p| registry.sub_title(p).to_string())
+                        .unwrap_or_default(),
                 );
             }
             if let Ok(mut c) = ink.get_mut(k) {
@@ -748,6 +773,7 @@ pub(crate) fn sync(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_crumbs(
     data: ShellData,
+    registry: Res<PageRegistry>,
     theme: Res<PrismTheme>,
     metrics: Res<ShellMetrics>,
     mut crumbs: Query<(
@@ -765,14 +791,15 @@ pub(crate) fn sync_crumbs(
     let Some(e) = ui.ui else { return };
     let refs = data.refs();
     let page = ui.panel;
-    let group = Group::of(page);
-    let has_sub = group.pages().len() > 1;
+    let group = registry.group_of(page);
+    let has_sub = registry.pages_of(group).len() > 1;
+    let home = registry.group_at(0).unwrap_or(Group::Materials);
     let selection = refs.selection_label();
     for (crumb, hovered, mut text, mut color, mut node, button) in &mut crumbs {
         let (want_text, show): (Option<String>, bool) = match crumb {
             Crumb::Home => (Some("Prism".into()), true),
-            Crumb::Group => (Some(group.title().into()), true),
-            Crumb::Sub => (Some(page.sub_title().into()), has_sub),
+            Crumb::Group => (Some(registry.group_title(group).into()), true),
+            Crumb::Sub => (Some(registry.sub_title(page).into()), has_sub),
             Crumb::Selection => (selection.clone(), selection.is_some()),
             Crumb::Chevron(0) => (None, true),
             Crumb::Chevron(1) => (None, has_sub),
@@ -811,7 +838,7 @@ pub(crate) fn sync_crumbs(
                 _ => ShellButton(ShellAction::Page(page)),
             };
             let want = if *crumb == Crumb::Home {
-                ShellButton(ShellAction::Group(Group::Materials))
+                ShellButton(ShellAction::Group(home))
             } else {
                 want
             };

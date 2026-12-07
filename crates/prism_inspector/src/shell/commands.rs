@@ -26,7 +26,7 @@ use prism_inspector_core::{
     GraphEditor, InspectorCommand, InspectorModel, NodesPanelCommand, graph::RescanPgraph,
 };
 
-use super::{DrawerTab, Group};
+use super::{DrawerTab, Group, PageRegistry};
 use crate::fonts::Icon;
 use crate::panels::nodes::{NodesUi, NodesUiCommand};
 use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
@@ -204,7 +204,8 @@ impl Command {
             (None, Scope::Global) => false,
             (None, Scope::Panel(g)) => world
                 .get_resource::<InspectorUi>()
-                .is_some_and(|ui| Group::of(ui.panel) == g),
+                .zip(world.get_resource::<PageRegistry>())
+                .is_some_and(|(ui, r)| r.group_of(ui.panel) == g),
             (None, Scope::Canvas) => world
                 .get_resource::<NodesUi>()
                 .is_some_and(|n| n.canvas_open),
@@ -357,6 +358,19 @@ pub fn view_mode_title(v: DebugView) -> String {
     title_case(v.name())
 }
 
+/// Shows the next (`+1`) or the previous (`-1`) group, wrapping.
+fn step_group(w: &mut World, by: isize) {
+    let r = w.resource::<PageRegistry>();
+    let n = r.group_count() as isize;
+    if n == 0 {
+        return;
+    }
+    let cur = r.group_index(r.group_of(w.resource::<InspectorUi>().panel)) as isize;
+    if let Some(g) = r.group_at((cur + by).rem_euclid(n) as usize) {
+        w.write_message(InspectorUiCommand::ShowGroup(g));
+    }
+}
+
 fn selection_exists(w: &World, panel: Panel) -> bool {
     let ui = w.resource::<InspectorUi>();
     ui.panel == panel
@@ -396,26 +410,16 @@ pub(crate) fn register_defaults(app: &mut App) {
     );
 
     // ---- navigation -------------------------------------------------------------------------
-    for g in Group::ALL {
-        cmds.push(
-            Command::message(
-                format!("panel.{}", g.title().to_ascii_lowercase()),
-                format!("Open panel: {}", g.title()),
-                InspectorUiCommand::ShowGroup(g),
-            )
-            .kind(Kind::Navigate)
-            .shortcut(g.shortcut())
-            .icon(g.icon())
-            .pillar(g.pillar())
-            .keywords("go,tab,show"),
-        );
-    }
+    // One command per group, and per page of a group with siblings: made by the page registry
+    // (`registry::sync_commands` keeps them current), the same for Prism's pages and a host's.
+    let pages = app
+        .world_mut()
+        .get_resource_or_insert_with(PageRegistry::default)
+        .clone();
+    cmds.extend(pages.group_commands());
     cmds.push(
         Command::new("panel.next", "Next panel", |w: &mut World| {
-            let g = Group::of(w.resource::<InspectorUi>().panel).index();
-            w.write_message(InspectorUiCommand::ShowGroup(
-                Group::ALL[(g + 1) % Group::ALL.len()],
-            ));
+            step_group(w, 1);
         })
         .kind(Kind::Navigate)
         .shortcut("Ctrl+Tab")
@@ -423,39 +427,13 @@ pub(crate) fn register_defaults(app: &mut App) {
     );
     cmds.push(
         Command::new("panel.previous", "Previous panel", |w: &mut World| {
-            let g = Group::of(w.resource::<InspectorUi>().panel).index();
-            let n = Group::ALL.len();
-            w.write_message(InspectorUiCommand::ShowGroup(Group::ALL[(g + n - 1) % n]));
+            step_group(w, -1);
         })
         .kind(Kind::Navigate)
         .shortcut("Ctrl+Shift+Tab")
         .icon(Icon::ChevronLeft),
     );
-    for g in Group::ALL {
-        if g.pages().len() < 2 {
-            continue;
-        }
-        for p in g.pages() {
-            cmds.push(
-                Command::message(
-                    format!(
-                        "panel.{}.{}",
-                        g.title().to_ascii_lowercase(),
-                        p.sub_title().to_ascii_lowercase()
-                    ),
-                    format!("{}: {}", g.title(), p.sub_title()),
-                    InspectorUiCommand::Show(*p),
-                )
-                .kind(Kind::Navigate)
-                .icon(match p {
-                    Panel::Buffers => Icon::Buffers,
-                    Panel::Graph => Icon::Dependencies,
-                    _ => g.icon(),
-                })
-                .pillar(g.pillar()),
-            );
-        }
-    }
+    cmds.extend(pages.page_commands());
 
     // ---- view modes, NaN, pixel -------------------------------------------------------------
     cmds.push(

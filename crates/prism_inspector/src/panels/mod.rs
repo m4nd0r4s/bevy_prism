@@ -25,6 +25,8 @@ pub mod save_as;
 pub mod textures;
 pub mod vfx;
 
+use std::collections::HashMap;
+
 use bevy::asset::UntypedAssetId;
 use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
@@ -38,38 +40,50 @@ pub const WIDTH: f32 = 520.0;
 /// Visible rows of the lists.
 pub const LIST_ROWS: usize = 8;
 
-/// How many pages there are (nine, in six groups of tabs).
-pub const PANELS: usize = 9;
+/// A page of the shell (a panel): an identity, a string that is unique in the
+/// [`PageRegistry`](crate::shell::PageRegistry).
+///
+/// Prism's nine pages are the associated constants ([`Panel::Materials`], [`Panel::Vfx`], ...); a
+/// host application makes its own with [`Panel::new`] and registers them
+/// ([`RegisterPage::register_page`](crate::shell::RegisterPage::register_page)). The id is the key
+/// the layout is saved under in `.prism/ui.ron`: for Prism's pages it is the page's title, as it
+/// has always been, so older files keep loading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Panel(&'static str);
 
-/// A panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Panel {
+#[allow(non_upper_case_globals)]
+impl Panel {
     /// Materials (params, textures, variants, pipelines, save).
-    #[default]
-    Materials,
+    pub const Materials: Panel = Panel("Materials");
     /// Compute jobs (state, timings, pause, thread).
-    Compute,
+    pub const Compute: Panel = Panel("Compute");
     /// Buffers (per-field table, NaN, histogram).
-    Buffers,
+    pub const Buffers: Panel = Panel("Buffers");
     /// Textures (channels, mip, exposure, value under the cursor).
-    Textures,
+    pub const Textures: Panel = Panel("Textures");
     /// The GPU graph.
-    Graph,
+    pub const Graph: Panel = Panel("Graph");
     /// The shader graph editor: the `.pgraph` assets, the open graph's properties and the canvas
     /// overlay ([`nodes`]).
-    Nodes,
+    pub const Nodes: Panel = Panel("Nodes");
     /// Errors (shader, pipeline, GPU, jobs).
-    Errors,
+    pub const Errors: Panel = Panel("Errors");
     /// Particle modules: their assets and fields, edited live ([`particles`]).
-    Particles,
+    pub const Particles: Panel = Panel("Particles");
     /// Effects and emitters that are alive: timeline, solo and mute, parameters, diagnostics,
     /// module usage, the particle picker ([`vfx`]).
-    Vfx,
+    pub const Vfx: Panel = Panel("VFX");
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self::Materials
+    }
 }
 
 impl Panel {
-    /// All of them, in tab order.
-    pub const ALL: [Self; PANELS] = [
+    /// Prism's own nine pages, in the order they were always listed.
+    pub const ALL: [Self; 9] = [
         Self::Materials,
         Self::Compute,
         Self::Buffers,
@@ -81,23 +95,26 @@ impl Panel {
         Self::Vfx,
     ];
 
-    /// Tab title.
+    /// A page's identity. `id` must be unique among the registered pages; a dotted lowercase
+    /// name (`studio.hierarchy`) keeps a host's pages apart from Prism's.
+    pub const fn new(id: &'static str) -> Self {
+        Self(id)
+    }
+
+    /// The id: the key the page is saved under in the prefs.
+    pub const fn id(self) -> &'static str {
+        self.0
+    }
+
+    /// Tab title. For a page of a host this is its id: the registered title is
+    /// [`PageRegistry::title`](crate::shell::PageRegistry::title).
     pub fn title(self) -> &'static str {
-        match self {
-            Self::Materials => "Materials",
-            Self::Compute => "Compute",
-            Self::Buffers => "Buffers",
-            Self::Textures => "Textures",
-            Self::Graph => "Graph",
-            Self::Nodes => "Nodes",
-            Self::Errors => "Errors",
-            Self::Particles => "Particles",
-            Self::Vfx => "VFX",
-        }
+        self.0
     }
 
     /// The sub-tab's label inside its group (`Jobs`, `Buffers`, `Dependencies`, `Effects`,
-    /// `Modules`; the title for a page that is alone in its group).
+    /// `Modules`; the title for a page that is alone in its group). For a page of a host this is
+    /// its id: see [`PageRegistry::sub_title`](crate::shell::PageRegistry::sub_title).
     pub fn sub_title(self) -> &'static str {
         match self {
             Self::Compute => "Jobs",
@@ -107,15 +124,6 @@ impl Panel {
             Self::Errors => "Problems",
             other => other.title(),
         }
-    }
-
-    /// The group (tab) the page belongs to.
-    pub fn group(self) -> Group {
-        Group::of(self)
-    }
-
-    pub(crate) fn index(self) -> usize {
-        Self::ALL.iter().position(|p| *p == self).unwrap_or(0)
     }
 }
 
@@ -143,7 +151,10 @@ pub struct InspectorUi {
     /// The shell's entities (built on open, despawned on close).
     pub(crate) ui: Option<ShellEntities>,
     /// How many times each page was built; a panel that caches what it built compares it.
-    pub(crate) epochs: [u32; PANELS],
+    pub(crate) epochs: HashMap<Panel, u32>,
+    /// The pages that exist now (one at a time, plus the one being left): despawned when left or
+    /// when the inspector closes.
+    pub(crate) pages: HashMap<Panel, crate::shell::PageEntities>,
     /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
     /// `None` with the panel hidden (prism-0cz.29).
     pub(crate) buffer_read: Option<AssetId<ShaderBuffer>>,
@@ -173,7 +184,7 @@ impl InspectorUi {
     }
 
     fn page(&self, p: Panel) -> Option<crate::shell::PageEntities> {
-        self.ui.and_then(|u| u.pages[p.index()])
+        self.pages.get(&p).copied()
     }
 
     /// The list (virtual table) of page `p`, once the page is ready to be filled.
@@ -199,7 +210,7 @@ impl InspectorUi {
 
     /// How many times page `p` was built since the inspector opened.
     pub fn epoch(&self, p: Panel) -> u32 {
-        self.epochs[p.index()]
+        self.epochs.get(&p).copied().unwrap_or(0)
     }
 
     /// Whether page `p` was built (again) since `seen`; updates `seen`. A panel system that
@@ -212,7 +223,7 @@ impl InspectorUi {
     }
 
     pub(crate) fn bump_epoch(&mut self, p: Panel) {
-        self.epochs[p.index()] += 1;
+        *self.epochs.entry(p).or_insert(0) += 1;
     }
 }
 
@@ -370,62 +381,58 @@ pub(crate) fn apply_ui_commands(world: &mut World) {
     }
 }
 
-/// Columns and widths of each page's list.
-pub(crate) fn list_columns(p: Panel) -> (&'static [&'static str], &'static [f32]) {
-    match p {
-        Panel::Materials => (&["material", "type", "file"], &[160.0, 160.0]),
-        Panel::Compute => (&["job", "state", "stage", "ms"], &[150.0, 70.0, 110.0]),
-        Panel::Buffers => (
-            &["buffer", "element", "len", "used by"],
-            &[110.0, 80.0, 70.0],
-        ),
-        Panel::Textures => (&["texture", "size", "format"], &[170.0, 90.0]),
-        Panel::Graph => (&["node", "kind", "stage", "#"], &[170.0, 70.0, 110.0]),
-        Panel::Nodes => (&["graph", "kind", "file"], &[130.0, 80.0]),
-        Panel::Errors => (&["source", "owner", "message", "n"], &[60.0, 110.0, 220.0]),
-        Panel::Particles => (&["module", "type", "asset"], &[100.0, 120.0]),
-        Panel::Vfx => (&["effect", "kind", "state", "time"], &[160.0, 60.0, 80.0]),
+/// Row `row` of page `p`'s list activated: selects the item (what the page's list says it does).
+pub(crate) fn select_row(world: &mut World, p: Panel, row: u64) {
+    let select = world
+        .resource::<crate::shell::PageRegistry>()
+        .spec(p)
+        .and_then(|s| match &s.body {
+            crate::shell::registry::PageBody::ListDetails(l) => Some(l.select),
+            crate::shell::registry::PageBody::Custom(_) => None,
+        });
+    if let Some(select) = select {
+        select(world, row);
     }
 }
 
-/// Row `row` of panel `p`'s list activated: selects the item.
-pub(crate) fn select_row(world: &mut World, p: Panel, row: u64) {
+pub(crate) fn select_none(_: &mut World, _: u64) {}
+
+pub(crate) fn select_material(world: &mut World, row: u64) {
     let model = world.resource::<prism_inspector_core::InspectorModel>();
-    let i = row as usize;
-    let cmd = match p {
-        Panel::Materials => model
-            .materials
-            .get(i)
-            .map(|m| InspectorUiCommand::SelectMaterial(m.id)),
-        Panel::Compute => model
-            .jobs
-            .get(i)
-            .map(|j| InspectorUiCommand::SelectJob(j.entity)),
-        Panel::Buffers => model
-            .buffers
-            .get(i)
-            .map(|b| InspectorUiCommand::SelectBuffer(b.id)),
-        Panel::Textures => model
-            .textures
-            .get(i)
-            .map(|t| InspectorUiCommand::SelectTexture(t.id)),
-        Panel::Errors => (i < model.errors.len()).then_some(InspectorUiCommand::SelectError(i)),
-        Panel::Graph => None,
-        Panel::Nodes => {
-            nodes::select_row(world, row);
-            None
-        }
-        Panel::Particles => {
-            particles::select_row(world, row);
-            None
-        }
-        Panel::Vfx => {
-            vfx::select_row(world, row);
-            None
-        }
-    };
-    if let Some(c) = cmd {
+    if let Some(m) = model.materials.get(row as usize) {
+        let c = InspectorUiCommand::SelectMaterial(m.id);
         world.write_message(c);
+    }
+}
+
+pub(crate) fn select_job(world: &mut World, row: u64) {
+    let model = world.resource::<prism_inspector_core::InspectorModel>();
+    if let Some(j) = model.jobs.get(row as usize) {
+        let c = InspectorUiCommand::SelectJob(j.entity);
+        world.write_message(c);
+    }
+}
+
+pub(crate) fn select_buffer(world: &mut World, row: u64) {
+    let model = world.resource::<prism_inspector_core::InspectorModel>();
+    if let Some(b) = model.buffers.get(row as usize) {
+        let c = InspectorUiCommand::SelectBuffer(b.id);
+        world.write_message(c);
+    }
+}
+
+pub(crate) fn select_texture(world: &mut World, row: u64) {
+    let model = world.resource::<prism_inspector_core::InspectorModel>();
+    if let Some(t) = model.textures.get(row as usize) {
+        let c = InspectorUiCommand::SelectTexture(t.id);
+        world.write_message(c);
+    }
+}
+
+pub(crate) fn select_error(world: &mut World, row: u64) {
+    let model = world.resource::<prism_inspector_core::InspectorModel>();
+    if (row as usize) < model.errors.len() {
+        world.write_message(InspectorUiCommand::SelectError(row as usize));
     }
 }
 

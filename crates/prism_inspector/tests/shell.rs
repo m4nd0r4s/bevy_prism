@@ -8,7 +8,7 @@ mod common;
 use bevy::prelude::*;
 use common::shell::{open_on, shell_rig, show};
 use prism_inspector::shell::pages::PageSkeleton;
-use prism_inspector::shell::{Group, ShellLayout, ShellMetrics};
+use prism_inspector::shell::{Group, PageRegistry, ShellLayout, ShellMetrics};
 use prism_inspector::testing::{Crop, UiDriver};
 use prism_inspector::{InspectorUi, InspectorUiCommand, Panel};
 
@@ -184,7 +184,7 @@ fn the_keys_open_the_groups_and_a_group_remembers_its_sub_tab() {
         Panel::Buffers,
         "the group opens on the sub-tab it was left on"
     );
-    assert_eq!(layout(&ui).sub_tabs[Group::Compute.index()], Panel::Buffers);
+    assert_eq!(layout(&ui).sub_tabs[&Group::Compute], Panel::Buffers);
 }
 
 /// Clicking the tabs, the sub-tabs and the breadcrumb.
@@ -740,7 +740,12 @@ fn the_status_bar_replaces_the_debug_bar() {
 fn label_visible(ui: &UiDriver, g: Group) -> bool {
     let w = ui.world();
     let ui_state = w.resource::<InspectorUi>().shell().unwrap();
-    let tab = ui_state.group_tabs[g.index()];
+    let tab = w
+        .get::<Children>(ui_state.tabs)
+        .unwrap()
+        .iter()
+        .find(|t| w.get::<ShellTab>(*t).is_some_and(|t| t.0 == g))
+        .unwrap();
     let parts = w.get::<TabParts>(tab).unwrap();
     w.get::<Node>(parts.label).unwrap().display != Display::None
 }
@@ -761,7 +766,10 @@ fn the_tab_labels_follow_the_width_of_the_zone() {
         send(&mut ui, InspectorUiCommand::ZoneWidth(width));
         ui.wait_frames(4);
         let shown: Vec<bool> = Group::ALL.iter().map(|g| label_visible(&ui, *g)).collect();
-        let active = Group::Compute.index();
+        let active = Group::ALL
+            .iter()
+            .position(|g| *g == Group::Compute)
+            .unwrap();
         if all {
             assert!(shown.iter().all(|s| *s), "{width}: {shown:?}");
         } else if active_only {
@@ -1127,16 +1135,19 @@ fn the_layout_round_trips_through_the_prefs() {
         inset_viewport: true,
         ..ShellLayout::default()
     };
-    l.sub_tabs[Group::Compute.index()] = Panel::Buffers;
-    l.sub_tabs[Group::Vfx.index()] = Panel::Particles;
+    l.sub_tabs.insert(Group::Compute, Panel::Buffers);
+    l.sub_tabs.insert(Group::Vfx, Panel::Particles);
+    let registry = PageRegistry::default();
     let mut p = UiPrefs::default();
-    l.write_prefs(&mut p, Panel::Particles);
+    l.write_prefs(&mut p, Panel::Particles, &registry);
     assert_eq!(p.last_panel, "Particles");
-    let back = ShellLayout::from_prefs(&UiPrefs::from_ron(&p.to_ron()).unwrap());
+    let back = ShellLayout::from_prefs(&UiPrefs::from_ron(&p.to_ron()).unwrap(), &registry);
     assert_eq!(back.width, 640.0);
     assert!(back.drawer_open && !back.maximized);
     assert_eq!(back.drawer_tab, DrawerTab::History);
-    assert_eq!(back.sub_tabs, l.sub_tabs);
+    for g in registry.groups() {
+        assert_eq!(back.sub_tab(g, &registry), l.sub_tab(g, &registry), "{g:?}");
+    }
 }
 
 // ---- goldens -----------------------------------------------------------------------------------

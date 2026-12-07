@@ -4,7 +4,8 @@
 //! |---|---|
 //! | `F12` | opens and closes the inspector (in [`panels`](crate::panels)) |
 //! | `Cmd+K` (`Ctrl+K`) | the command palette, which opens the inspector too |
-//! | `Ctrl+1` to `Ctrl+6` | the six groups |
+//! | `Ctrl+1` to `Ctrl+9` | the first nine groups (Prism's six, then a host's) |
+//! | a page's own chord | the page, when a host registered one ([`Page::shortcut`](super::Page::shortcut)) |
 //! | `Ctrl+Tab`, `Ctrl+Shift+Tab` | the next and the previous group |
 //! | `Ctrl+J` | the bottom drawer |
 //! | `Cmd+Z`, `Cmd+Shift+Z` | undo and redo in the scope of the page that is open (session U5) |
@@ -19,20 +20,23 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
 
-use super::Group;
+use super::PageRegistry;
 use super::palette::PaletteState;
 use crate::panels::{InspectorUi, InspectorUiCommand};
 use crate::widgets::curve_editor::CurveEditor;
 use crate::widgets::gradient_editor::GradientEditor;
 
-/// The digit keys `1` to `6`, in order.
-const DIGITS: [KeyCode; 6] = [
+/// The digit keys `1` to `9`, in order.
+const DIGITS: [KeyCode; 9] = [
     KeyCode::Digit1,
     KeyCode::Digit2,
     KeyCode::Digit3,
     KeyCode::Digit4,
     KeyCode::Digit5,
     KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
 ];
 
 /// The shell's keys. While the inspector is closed only `Cmd+K` is read (it opens the inspector).
@@ -40,6 +44,7 @@ const DIGITS: [KeyCode; 6] = [
 pub(crate) fn shell_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     ui: Res<InspectorUi>,
+    registry: Res<PageRegistry>,
     palette: Res<PaletteState>,
     focus: Option<Res<InputFocus>>,
     editables: Query<(), With<EditableText>>,
@@ -64,26 +69,35 @@ pub(crate) fn shell_keys(
     }
     if ctrl && !cmd {
         for (i, k) in DIGITS.iter().enumerate() {
-            if keys.just_pressed(*k) {
-                out.write(InspectorUiCommand::ShowGroup(Group::ALL[i]));
+            if keys.just_pressed(*k)
+                && let Some(g) = registry.group_at(i)
+            {
+                out.write(InspectorUiCommand::ShowGroup(g));
                 return;
             }
         }
         if keys.just_pressed(KeyCode::Tab) {
-            let cur = Group::of(ui.panel).index();
-            let n = Group::ALL.len();
+            let cur = registry.group_index(registry.group_of(ui.panel));
+            let n = registry.group_count();
             let next = if shift {
                 (cur + n - 1) % n
             } else {
                 (cur + 1) % n
             };
-            out.write(InspectorUiCommand::ShowGroup(Group::ALL[next]));
+            if let Some(g) = registry.group_at(next) {
+                out.write(InspectorUiCommand::ShowGroup(g));
+            }
             return;
         }
         if keys.just_pressed(KeyCode::KeyJ) {
             out.write(InspectorUiCommand::ToggleDrawer);
             return;
         }
+    }
+    // A key a host gave a page.
+    if let Some(page) = registry.keyed_pages().find(|(_, c)| c.just_pressed(&keys)) {
+        out.write(InspectorUiCommand::Show(page.0));
+        return;
     }
     // Undo and redo in the scope of the page. Not while a text is being edited or a curve or a
     // gradient has the focus (they undo their own edits), and not while the node canvas is open:

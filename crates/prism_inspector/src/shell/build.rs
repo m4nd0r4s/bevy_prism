@@ -11,8 +11,8 @@ use bevy::window::SystemCursorIcon;
 use prism_inspector_core::InspectorEnabled;
 
 use super::{
-    Group, HEADER_H, STATUS_H, SUBTABS_H, ShellAction, ShellButton, ShellEntities, ShellLayout,
-    ShellMetrics, ShellState, TABS_H, strip,
+    HEADER_H, PageRegistry, STATUS_H, SUBTABS_H, ShellAction, ShellButton, ShellEntities,
+    ShellLayout, ShellMetrics, ShellState, TABS_H, strip,
 };
 use crate::fonts::{ICON_LINE_HEIGHT, Icon};
 use crate::panels::InspectorUi;
@@ -109,10 +109,11 @@ pub fn spawn_shell(world: &mut World) {
     }
     let theme = world.resource::<PrismTheme>().clone();
     let layout = world.resource::<ShellLayout>().clone();
+    let registry = world.resource::<PageRegistry>().clone();
     let mut queue = CommandQueue::default();
     let ents = {
         let mut c = Commands::new(&mut queue, world);
-        build_tree(&mut c, &theme, &layout)
+        build_tree(&mut c, &theme, &layout, &registry)
     };
     queue.apply(world);
     {
@@ -120,6 +121,7 @@ pub fn spawn_shell(world: &mut World) {
         ui.ui = Some(ents);
     }
     world.resource_mut::<ShellState>().theme = Some(theme);
+    world.resource_mut::<ShellState>().registry_stamp = registry.stamp();
     world.resource_mut::<ShellState>().pending = None;
     world.resource_mut::<ShellState>().skeleton = None;
 }
@@ -127,6 +129,8 @@ pub fn spawn_shell(world: &mut World) {
 /// Despawns everything of the shell: the zone, the status bar, the popups, the pages.
 pub fn despawn_shell(world: &mut World) {
     let ents = world.resource_mut::<InspectorUi>().ui.take();
+    // The pages hang from the host: they go with the zone.
+    world.resource_mut::<InspectorUi>().pages.clear();
     if let Some(e) = ents {
         for root in [e.row, e.status] {
             if let Ok(ec) = world.get_entity_mut(root) {
@@ -201,7 +205,12 @@ fn zone_node(theme: &PrismTheme, layout: &ShellLayout) -> Node {
 }
 
 #[allow(clippy::too_many_lines)]
-fn build_tree(c: &mut Commands, theme: &PrismTheme, layout: &ShellLayout) -> ShellEntities {
+fn build_tree(
+    c: &mut Commands,
+    theme: &PrismTheme,
+    layout: &ShellLayout,
+    registry: &PageRegistry,
+) -> ShellEntities {
     // ---- the zone row: the handle, then the zone -------------------------------------------
     let row = c
         .spawn((
@@ -259,7 +268,16 @@ fn build_tree(c: &mut Commands, theme: &PrismTheme, layout: &ShellLayout) -> She
                 flex_shrink: 0.0,
                 ..default()
             },
-            BackgroundColor(theme.color(Group::Materials.pillar().accent())),
+            BackgroundColor(
+                theme.color(
+                    registry
+                        .group_at(0)
+                        .map_or(crate::theme::Pillar::Materials, |g| {
+                            registry.group_pillar(g)
+                        })
+                        .accent(),
+                ),
+            ),
             inert(),
             ChildOf(zone),
             Name::new("accent stripe"),
@@ -357,7 +375,9 @@ fn build_tree(c: &mut Commands, theme: &PrismTheme, layout: &ShellLayout) -> She
             Name::new("tab strip"),
         ))
         .id();
-    let group_tabs = Group::ALL.map(|g| strip::spawn_group_tab(c, theme, tabs, g));
+    for g in registry.groups() {
+        strip::spawn_group_tab(c, theme, registry, tabs, g);
+    }
 
     // ---- sub-tabs ---------------------------------------------------------------------------
     let sub_row = c
@@ -395,7 +415,14 @@ fn build_tree(c: &mut Commands, theme: &PrismTheme, layout: &ShellLayout) -> She
             Name::new("sub-tabs"),
         ))
         .id();
-    for slot in 0..3 {
+    // As many slots as the biggest group has pages (three: Jobs, Buffers, Dependencies).
+    let slots = registry
+        .groups()
+        .map(|g| registry.pages_of(g).len())
+        .max()
+        .unwrap_or(0)
+        .max(3);
+    for slot in 0..slots {
         strip::spawn_sub_tab(c, theme, sub_tabs, slot);
     }
 
@@ -462,14 +489,12 @@ fn build_tree(c: &mut Commands, theme: &PrismTheme, layout: &ShellLayout) -> She
         crumbs,
         pill,
         tabs,
-        group_tabs,
         sub_row,
         sub_tabs,
         host,
         drawer_handle,
         drawer,
         status,
-        pages: [None; crate::panels::PANELS],
     }
 }
 
@@ -494,6 +519,7 @@ pub(crate) fn on_zone_split(
 pub(crate) fn sync_layout(
     ui: Res<InspectorUi>,
     theme: Res<PrismTheme>,
+    registry: Res<PageRegistry>,
     layout: Res<ShellLayout>,
     mut metrics: ResMut<ShellMetrics>,
     mut anchor: ResMut<ToastAnchor>,
@@ -558,9 +584,9 @@ pub(crate) fn sync_layout(
         set(&mut n, &|n| n.display = drawer_display);
     }
     // The stripe takes the accent of the group in use.
-    let group = Group::of(ui.panel);
+    let group = registry.group_of(ui.panel);
     if let Ok(mut bg) = colors.get_mut(e.stripe) {
-        let want = theme.color(group.pillar().accent());
+        let want = theme.color(registry.group_pillar(group).accent());
         if bg.0 != want {
             bg.0 = want;
         }
@@ -604,6 +630,7 @@ pub(crate) fn persist_layout(
     ui: Res<InspectorUi>,
     time: Res<Time<Real>>,
     layout: Res<ShellLayout>,
+    registry: Res<PageRegistry>,
     mut state: ResMut<ShellState>,
     mut prefs: ResMut<UiPrefs>,
     mut last: Local<Option<(crate::panels::Panel, ShellLayout)>>,
@@ -620,7 +647,7 @@ pub(crate) fn persist_layout(
         && now - since >= 0.3
     {
         state.layout_dirty_since = None;
-        layout.write_prefs(&mut prefs, ui.panel);
+        layout.write_prefs(&mut prefs, ui.panel, &registry);
     }
 }
 
