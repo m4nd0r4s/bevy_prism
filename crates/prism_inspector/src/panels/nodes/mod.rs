@@ -398,8 +398,12 @@ pub(crate) fn build(app: &mut App) {
                 sync_pause,
             ),
         )
+        // In `Update`, after the page driver: what these systems despawn and rebuild (rows with
+        // color inputs among them) is gone before Feathers' `update_swatch_color` (`PostUpdate`)
+        // queries its swatches. Rebuilt in `PostUpdate` beside it, a swatch the rebuild despawned
+        // would still be in that query and its command would hit a despawned entity.
         .add_systems(
-            PostUpdate,
+            Update,
             (
                 graphs::update_page,
                 blackboard::update,
@@ -407,7 +411,9 @@ pub(crate) fn build(app: &mut App) {
                 main_preview::update,
                 drawer::update,
                 workspace::persist_layout,
-            ),
+            )
+                .after(crate::shell::pages::drive)
+                .after(workspace::sync_workspace),
         );
     workspace::build_observers(app);
     blackboard::build_observers(app);

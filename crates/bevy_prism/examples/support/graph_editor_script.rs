@@ -1619,7 +1619,10 @@ fn build(s: &mut EditorScript) {
             w.write_message(PreviewCommand::SetContinuous(false));
         }),
     );
-    // 8. Esc closes the overlay.
+    // 7c. The graph workspace (session U7): a graph built with the blackboard, the inspector and
+    // the quick-add only.
+    u7_workspace(&mut add);
+    // 8. Esc closes the workspace.
     add(
         8,
         Box::new(|w| {
@@ -1631,7 +1634,7 @@ fn build(s: &mut EditorScript) {
         Box::new(|w| {
             let closed = !w.resource::<NodesUi>().canvas_open;
             with_script(w, |s, _| {
-                s.ok(closed, "Esc closed the overlay");
+                s.ok(closed, "Esc closed the workspace");
                 s.done = true;
             });
         }),
@@ -1665,4 +1668,365 @@ pub fn run(world: &mut World) {
         f(world);
         world.resource_mut::<EditorScript>().wait = wait;
     }
+}
+
+// ---- the graph workspace (session U7) ----------------------------------------------------------
+
+/// The center of a UI node, in UI px.
+fn ui_center(world: &World, e: Entity) -> Vec2 {
+    match (world.get::<bevy::ui::ComputedNode>(e), world.get::<bevy::ui::UiGlobalTransform>(e)) {
+        (Some(c), Some(t)) => t.affine().translation * c.inverse_scale_factor(),
+        _ => Vec2::ZERO,
+    }
+}
+
+/// The UI node of the first entity that has component `T` and satisfies `keep`.
+fn find<T: Component>(world: &mut World, keep: impl Fn(&T) -> bool) -> Option<Entity> {
+    let mut q = world.query::<(Entity, &T)>();
+    q.iter(world).find(|(_, t)| keep(t)).map(|(e, _)| e)
+}
+
+/// Three steps: the real pointer goes to where `at` says, presses and releases.
+fn click_at(
+    add: &mut dyn FnMut(u32, Step),
+    at: impl Fn(&mut World) -> Vec2 + Clone + Send + Sync + 'static,
+    settle: u32,
+) {
+    let a = at.clone();
+    add(
+        3,
+        Box::new(move |w| {
+            let p = a(w);
+            real_move(w, p);
+        }),
+    );
+    let a = at.clone();
+    add(
+        2,
+        Box::new(move |w| {
+            let p = a(w);
+            real_button(w, p, PointerButton::Primary, true);
+        }),
+    );
+    add(
+        settle,
+        Box::new(move |w| {
+            let p = at(w);
+            real_button(w, p, PointerButton::Primary, false);
+        }),
+    );
+}
+
+/// A drag with the real pointer from where `from` says to where `to` says, in six moves.
+fn drag_real(
+    add: &mut dyn FnMut(u32, Step),
+    from: impl Fn(&mut World) -> Vec2 + Clone + Send + Sync + 'static,
+    to: impl Fn(&mut World) -> Vec2 + Clone + Send + Sync + 'static,
+    settle: u32,
+) {
+    let f = from.clone();
+    add(
+        3,
+        Box::new(move |w| {
+            let p = f(w);
+            real_move(w, p);
+            w.insert_resource(DragStart(p));
+        }),
+    );
+    add(
+        2,
+        Box::new(move |w| {
+            let p = w.resource::<DragStart>().0;
+            real_button(w, p, PointerButton::Primary, true);
+        }),
+    );
+    for k in 1..=6 {
+        let (f, t) = (from.clone(), to.clone());
+        add(
+            2,
+            Box::new(move |w| {
+                let (a, b) = (f(w), t(w));
+                real_move(w, a + (b - a) * (k as f32 / 6.0));
+            }),
+        );
+    }
+    add(
+        settle,
+        Box::new(move |w| {
+            let p = to(w);
+            real_button(w, p, PointerButton::Primary, false);
+        }),
+    );
+}
+
+fn graph_nodes(w: &World) -> usize {
+    w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.nodes.len())
+}
+
+/// Builds a graph with the blackboard (the `+` and a row dragged onto the canvas), the inspector
+/// (the property's default and a node's input) and the quick-add (`Tab`): five nodes, wired, in an
+/// empty graph. Then the pictures of the workspace.
+fn u7_workspace(add: &mut dyn FnMut(u32, Step)) {
+    use bevy_prism::inspector::panels::nodes::blackboard::{BlackboardAdd, BlackboardRow};
+    use bevy_prism::inspector::widgets::kit::{MenuChosen, TooltipState};
+    use prism_nodes::{Graph, Kind, Node};
+    let _ = TooltipState::default;
+    // A new graph with an output and nothing else.
+    add(
+        4,
+        Box::new(|w| {
+            let mut g = Graph::new("u7_workspace", Kind::Surface);
+            g.nodes.push(Node::new("out", prism_nodes::Op::SurfaceOutput).at(560.0, 120.0));
+            w.write_message(NodesPanelCommand::OpenGraph {
+                path: "materials/u7_workspace.pgraph".into(),
+                graph: Box::new(g),
+            });
+            w.write_message(PreviewCommand::SetEnabled(true));
+            w.write_message(NodesUiCommand::OpenCanvas);
+        }),
+    );
+    add(
+        40,
+        Box::new(|w| {
+            let v = viewport(w).unwrap();
+            if let Some(mut c) = w.get_mut::<NodeCanvas>(v) {
+                c.set_view(1.0, Vec2::new(60.0, 40.0));
+            }
+            let open = w.resource::<NodesUi>().canvas_open;
+            let bb = find::<BlackboardAdd>(w, |_| true).is_some();
+            with_script(w, |s, _| s.ok(open && bb, "the workspace opens with its blackboard"));
+            shot(w, "u7-workspace-empty");
+        }),
+    );
+    // The blackboard's `+` (a real click): a menu of kinds; the entry adds a param.
+    click_at(
+        add,
+        |w| find::<BlackboardAdd>(w, |_| true).map_or(Vec2::ZERO, |e| ui_center(w, e)),
+        20,
+    );
+    add(
+        4,
+        Box::new(|w| {
+            let open = bevy_prism::inspector::widgets::kit::menu_is_open(w);
+            with_script(w, |s, _| {
+                s.ok(open, "the blackboard's + opens a menu of kinds (real pointer)")
+            });
+            // The kit's own event for a chosen entry.
+            if let Some(e) = find::<BlackboardAdd>(w, |_| true) {
+                w.trigger(MenuChosen { entity: e, id: "add.Param".into(), index: 0 });
+            }
+            // (A click on the entry closes the menu; the event alone does not.)
+            bevy_prism::inspector::widgets::kit::close_all(w, false);
+        }),
+    );
+    add(
+        12,
+        Box::new(|w| {
+            let n = w.resource::<GraphEditor>().current().map_or(0, |s| s.graph.properties.len());
+            let selected = w.resource::<NodesUi>().property.clone();
+            with_script(w, |s, _| {
+                s.ok(n == 1 && selected.is_some(), "the entry added a param and selected it");
+            });
+            // The inspector shows the property: its default is a control.
+            let name = selected.unwrap_or_default();
+            let ctl = find::<NodeControl>(w, |c| {
+                matches!(&c.target, ControlTarget::Prop { name: n, part }
+                    if *n == name && *part == bevy_prism::inspector_core::graph::PropertyPart::Default)
+            });
+            if let Some(e) = ctl {
+                w.trigger(ValueChange { source: e, value: 0.6f32, is_final: true });
+            }
+        }),
+    );
+    add(
+        10,
+        Box::new(|w| {
+            let v = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| s.graph.properties.first().cloned());
+            let ok = matches!(
+                v,
+                Some(prism_nodes::Property::Param { default: Lit::F32(x), .. }) if (x - 0.6).abs() < 1e-4
+            );
+            with_script(w, |s, _| s.ok(ok, "the inspector's number set the param's default (0.6)"));
+        }),
+    );
+    // The quick-add: `color`, then `mul`.
+    for (n, (term, at)) in
+        [("color", Vec2::new(0.10, 0.20)), ("mul", Vec2::new(0.42, 0.34))].into_iter().enumerate()
+    {
+        add(
+            6,
+            Box::new(move |w| {
+                let c = canvas(w);
+                let spot = c.size * at;
+                tab_at(w, spot);
+            }),
+        );
+        add(14, Box::new(move |w| type_in_palette(w, term)));
+        add(
+            8,
+            Box::new(|w| {
+                tap(w, KeyCode::Enter, Key::Enter);
+            }),
+        );
+        add(
+            10,
+            Box::new(move |w| {
+                let want = if n == 0 { "color" } else { "mul" };
+                let ok = editor_has(w, want);
+                with_script(w, |s, _| s.ok(ok, format!("the quick-add added `{want}`")));
+            }),
+        );
+    }
+    // The inspector follows the selection: the new Mul is selected, its `b` is a control.
+    add(
+        8,
+        Box::new(|w| {
+            let ctl = find::<NodeControl>(
+                w,
+                |c| matches!(&c.target, ControlTarget::Input { node, port } if node == "mul" && port == "b"),
+            );
+            with_script(w, |s, _| {
+                s.ok(ctl.is_some(), "the inspector shows the selected Mul's inputs")
+            });
+            if let Some(e) = ctl {
+                w.trigger(ValueChange { source: e, value: 2.0f32, is_final: true });
+            }
+        }),
+    );
+    // A row of the blackboard dragged onto the canvas (real pointer): a Property node.
+    drag_real(
+        add,
+        |w| {
+            // The name's end of the row: the middle of it is the number field's.
+            find::<BlackboardRow>(w, |_| true)
+                .map_or(Vec2::ZERO, |e| ui_center(w, e) - Vec2::new(70.0, 0.0))
+        },
+        |w| canvas_origin(w) + canvas(w).size * Vec2::new(0.10, 0.60),
+        10,
+    );
+    add(
+        8,
+        Box::new(|w| {
+            let ok = w.resource::<GraphEditor>().current().is_some_and(|s| {
+                s.graph.nodes.iter().any(|n| matches!(&n.op, prism_nodes::Op::Property(_)))
+            });
+            with_script(w, |s, _| {
+                s.ok(ok, "a blackboard row dropped on the canvas made a Property node")
+            });
+        }),
+    );
+    // One more node by the quick-add, then the wires.
+    add(
+        6,
+        Box::new(|w| {
+            let c = canvas(w);
+            let spot = c.size * Vec2::new(0.70, 0.52);
+            tab_at(w, spot);
+        }),
+    );
+    add(14, Box::new(|w| type_in_palette(w, "saturate")));
+    add(
+        8,
+        Box::new(|w| {
+            tap(w, KeyCode::Enter, Key::Enter);
+        }),
+    );
+    add(
+        12,
+        Box::new(|w| {
+            let n = graph_nodes(w);
+            with_script(w, |s, _| {
+                s.ok(
+                    n == 5,
+                    format!(
+                        "five nodes, built by the blackboard, the inspector and the quick-add ({n})"
+                    ),
+                );
+            });
+            // Wires: color -> mul.a, property -> mul.b, mul -> saturate, saturate -> out.
+            let prop = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| {
+                    s.graph
+                        .nodes
+                        .iter()
+                        .find(|n| matches!(&n.op, prism_nodes::Op::Property(_)))
+                        .map(|n| n.id.clone())
+                })
+                .unwrap_or_default();
+            let sat = w
+                .resource::<GraphEditor>()
+                .current()
+                .and_then(|s| {
+                    s.graph
+                        .nodes
+                        .iter()
+                        .find(|n| {
+                            n.op.name().eq_ignore_ascii_case("saturate")
+                                || n.id.contains("saturate")
+                        })
+                        .map(|n| n.id.clone())
+                })
+                .unwrap_or_else(|| "saturate".into());
+            w.insert_resource(U7Ids { prop, sat });
+        }),
+    );
+    for (from, to) in [
+        (("color", "out"), ("mul", "a")),
+        (("@prop", "out"), ("mul", "b")),
+        (("mul", "out"), ("@sat", "x")),
+        (("@sat", "out"), ("out", "base_color")),
+    ] {
+        add(
+            24,
+            Box::new(move |w| {
+                let ids = w.resource::<U7Ids>().clone();
+                let name = |n: &str| match n {
+                    "@prop" => ids.prop.clone(),
+                    "@sat" => ids.sat.clone(),
+                    other => other.to_string(),
+                };
+                let c = canvas(w);
+                let a = c.output_view(&name(from.0), from.1).unwrap_or(Vec2::ZERO);
+                let b = c.input_view(&name(to.0), to.1).unwrap_or(Vec2::ZERO);
+                drag(w, a, b);
+            }),
+        );
+    }
+    add(
+        40,
+        Box::new(|w| {
+            let (wired, ok) = {
+                let s = w.resource::<GraphEditor>().current();
+                let wired = s.map_or(0, |s| {
+                    s.graph
+                        .nodes
+                        .iter()
+                        .map(|n| {
+                            n.inputs.0.iter().filter(|p| matches!(p.wire, Wire::From(..))).count()
+                        })
+                        .sum::<usize>()
+                });
+                (wired, s.is_some_and(|s| s.ok))
+            };
+            with_script(w, |s, _| {
+                s.ok(
+                    wired >= 4 && ok,
+                    format!("the five nodes are wired and the graph compiles ({wired} wires)"),
+                );
+            });
+            shot(w, "u7-workspace-built");
+        }),
+    );
+}
+
+/// The ids the U7 phase wires.
+#[derive(Resource, Clone)]
+struct U7Ids {
+    prop: String,
+    sat: String,
 }

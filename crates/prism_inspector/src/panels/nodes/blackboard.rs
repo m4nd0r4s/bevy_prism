@@ -810,7 +810,9 @@ fn on_drag(
 ) {
     let Ok(d) = drags.get(ev.entity) else { return };
     let Some(g) = d.ghost else { return };
-    let p = d.start + ev.distance / scale.0.max(0.01);
+    let _ = d.start;
+    // The pointer's position is in the target's logical px: UI px times the UI scale.
+    let p = ev.pointer.position / scale.0.max(0.01);
     if let Ok(mut n) = nodes.get_mut(g) {
         n.left = Val::Px(p.x - 40.0);
         n.top = Val::Px(p.y - 12.0);
@@ -833,7 +835,7 @@ fn on_drag_end(
         commands.entity(g).despawn();
     }
     commands.entity(ev.entity).remove::<RowDrag>();
-    let drop = d.start + ev.distance / scale.0.max(0.01);
+    let drop = ev.pointer.position / scale.0.max(0.01);
     let Some(o) = nodes_ui.overlay else { return };
     let Ok((canvas, c, t)) = canvases.get(o.canvas.viewport) else {
         return;

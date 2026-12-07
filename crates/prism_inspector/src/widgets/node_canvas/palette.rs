@@ -353,7 +353,7 @@ pub(crate) fn sync_palette(
             } else {
                 Color::NONE
             };
-            commands.entity(e).insert(BackgroundColor(c));
+            commands.entity(e).try_insert(BackgroundColor(c));
         }
     }
 }
