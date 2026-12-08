@@ -4,7 +4,7 @@
 //! - **The frame strip** at the top: every node of the last resolved frame as a bar on a shared
 //!   time axis, colored by stage, with the total and the longest named; hover gives the node's
 //!   time, a click selects its job ([`prism_inspector_core::frame_strip`], from
-//!   [`PrismTimings`](prism_compute::PrismTimings)). Without timestamp queries it says so.
+//!   [`PrismTimings`]). Without timestamp queries it says so.
 //! - **The transport**: pause, resume and step one frame (`P`, `R`, `.`), on the selected job.
 //! - **A banner** for a job in quarantine, with *Resume*.
 //! - **The job list** is the kit's [`ItemList`]: a state badge, the dispatch, the last time and the
