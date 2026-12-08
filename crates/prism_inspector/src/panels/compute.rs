@@ -1129,9 +1129,10 @@ fn spawn_thread_form(
             },
             start[axis] as f32,
         );
-        c.entity(field).insert(Node {
-            width: Val::Px(84.0),
-            ..default()
+        c.queue(move |w: &mut World| {
+            if let Some(mut n) = w.get_mut::<Node>(field) {
+                n.width = Val::Px(84.0);
+            }
         });
         c.entity(field).observe(
             move |ev: On<ValueChange<f32>>, mut p: ResMut<ComputePanel>| {

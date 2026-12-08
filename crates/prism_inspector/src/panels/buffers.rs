@@ -780,9 +780,10 @@ fn build_detail(
         },
         0.0,
     );
-    commands.entity(goto).insert(Node {
-        width: Val::Px(110.0),
-        ..default()
+    commands.queue(move |w: &mut World| {
+        if let Some(mut n) = w.get_mut::<Node>(goto) {
+            n.width = Val::Px(110.0);
+        }
     });
     commands.entity(goto).observe(
         move |ev: On<ValueChange<f32>>, mut panel: ResMut<BuffersPanel>, mut commands: Commands| {
