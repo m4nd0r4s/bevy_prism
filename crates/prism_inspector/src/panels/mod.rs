@@ -18,6 +18,7 @@ pub mod errors;
 pub mod fields;
 pub mod graph;
 pub mod legend;
+pub mod material_links;
 pub mod materials;
 pub mod nodes;
 pub mod particles;
@@ -509,6 +510,7 @@ pub(crate) fn build(app: &mut App) {
     pixel::build(app);
     legend::build(app);
     pixel_card::build(app);
+    material_links::build(app);
     nodes::build(app);
     textures::build(app);
     particles::build(app);

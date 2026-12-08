@@ -65,8 +65,8 @@ pub use model::*;
 pub use pipelines::PrismPipelines;
 pub use preview::{
     AWAKE_FRAMES, DISTANCE_RANGE, MAX_PITCH, MaterialPreview, PREVIEW_DISTANCE, PREVIEW_LAYER,
-    PreviewBackground, PreviewLight, PreviewScene, PreviewStatus, PreviewStyle, orbit_transform,
-    orbit_transform_at,
+    PreviewBackground, PreviewEntity, PreviewLight, PreviewScene, PreviewStatus, PreviewStyle,
+    orbit_transform, orbit_transform_at,
 };
 pub use refresh::HISTORY;
 pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view, view_in};

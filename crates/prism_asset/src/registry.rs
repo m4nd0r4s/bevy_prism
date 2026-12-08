@@ -61,6 +61,48 @@ pub struct RegistryEntry {
     pub add_asset: fn(&mut World, Box<dyn Any + Send + Sync>) -> Option<UntypedHandle>,
     /// A strong handle to the live asset `id` (the same asset, not a copy), if it exists.
     pub strong_handle: fn(&mut World, UntypedAssetId) -> Option<UntypedHandle>,
+    /// The entities that draw with the asset `id` (the type's component holds its handle).
+    pub users: fn(&World, UntypedAssetId) -> Vec<Entity>,
+}
+
+/// The entities whose component `C` (a wrapper of a handle to `A`) points at `id`.
+fn users_of<C: Component, A: Asset>(
+    world: &World,
+    id: UntypedAssetId,
+    handle: fn(&C) -> &Handle<A>,
+) -> Vec<Entity> {
+    let Some(mut q) = world.try_query::<(Entity, &C)>() else {
+        return Vec::new();
+    };
+    q.iter(world)
+        .filter(|(_, c)| handle(c).id().untyped() == id)
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// The entities that draw with the material asset `id`: a registered type's component, a
+/// `StandardMaterial` or a dynamic material (the Materials page's "Used by").
+pub fn material_users(world: &World, id: UntypedAssetId) -> Vec<Entity> {
+    let mut out = match world
+        .get_resource::<SurfaceMaterialRegistry>()
+        .and_then(|r| r.by_id(id))
+    {
+        Some(entry) => (entry.users)(world, id),
+        None => Vec::new(),
+    };
+    out.extend(users_of::<MeshMaterial3d<StandardMaterial>, StandardMaterial>(world, id, |c| &c.0));
+    out.extend(users_of::<
+        crate::DynamicMaterial3d,
+        crate::DynamicSurfaceMaterial,
+    >(world, id, |c| &c.0));
+    #[cfg(feature = "2d")]
+    out.extend(users_of::<
+        crate::DynamicMaterial2d,
+        crate::DynamicSurfaceMaterial2d,
+    >(world, id, |c| &c.0));
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Registry of the surface materials that have a `.mat.ron` (filled by
@@ -237,6 +279,7 @@ fn register_entry<M>(
     kind: MaterialKind,
     insert: fn(&mut EntityWorldMut, UntypedHandle),
     remove: fn(&mut EntityWorldMut),
+    users: fn(&World, UntypedAssetId) -> Vec<Entity>,
 ) -> bool
 where
     M: Asset + Clone + MatFields + Default + TypePath,
@@ -282,6 +325,7 @@ where
         remove_mesh_material: remove,
         add_asset: add_asset::<M>,
         strong_handle: strong_handle_of::<M>,
+        users,
     };
     app.world_mut()
         .resource_mut::<SurfaceMaterialRegistry>()
@@ -318,6 +362,7 @@ impl SurfaceMaterialAssetExt for App {
             |e| {
                 e.remove::<MeshMaterial3d<M>>();
             },
+            |w, id| users_of::<MeshMaterial3d<M>, M>(w, id, |c| &c.0),
         );
         self
     }
@@ -343,6 +388,7 @@ impl SurfaceMaterialAssetExt for App {
             |e| {
                 e.remove::<bevy::sprite_render::MeshMaterial2d<M>>();
             },
+            |w, id| users_of::<bevy::sprite_render::MeshMaterial2d<M>, M>(w, id, |c| &c.0),
         );
         self
     }
@@ -369,6 +415,7 @@ impl SurfaceMaterialAssetExt for App {
             |e| {
                 e.remove::<bevy::sprite_render::SpriteMaterial<M>>();
             },
+            |w, id| users_of::<bevy::sprite_render::SpriteMaterial<M>, M>(w, id, |c| &c.0),
         );
         self
     }

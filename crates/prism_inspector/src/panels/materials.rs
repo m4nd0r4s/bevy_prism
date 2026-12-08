@@ -1228,6 +1228,8 @@ fn build_card(
         );
         commands.entity(b).try_insert((kind, Tooltip::new(tip)));
     }
+    // The shader as a link, who uses the material and the drag that assigns it (prism-az1.57).
+    super::material_links::spawn_links(commands, theme, host, m.id, &m.shader, name);
     CardParts {
         modified_holder,
         modified_pill,

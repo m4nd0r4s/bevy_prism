@@ -1137,7 +1137,7 @@ fn build_context(
         .id();
     let values = commands
         .spawn((
-            Text::new("hover over the image"),
+            Text::new("hover to read"),
             theme.text(TextRole::MonoSmall),
             TextColor(theme.color(token::TEXT_SECONDARY)),
             TextLayout {
@@ -1718,7 +1718,7 @@ pub(crate) fn sync(
             ),
             _ => (
                 "x -  y -".to_string(),
-                "hover over the image".to_string(),
+                "hover to read".to_string(),
                 ("idle", ChipTone::Neutral),
             ),
         };

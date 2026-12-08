@@ -136,7 +136,17 @@ fn categories_come_from_the_schema_and_closed_ones_are_not_spawned() {
     ui.click("details.cat.wind");
     ui.wait_frames(3);
     assert!(has_control(&mut ui, "wind_speed"));
-    // Alt+click on another header opens it and closes the others.
+    // Alt+click on another header opens it and closes the others. The card has grown (the shader
+    // link and who uses the material): the page scrolls to the header first.
+    let scroll = ui
+        .world()
+        .resource::<InspectorUi>()
+        .scroll_area(Panel::Materials)
+        .expect("the page scrolls");
+    ui.world_mut()
+        .entity_mut(scroll)
+        .insert(bevy::ui::ScrollPosition(Vec2::new(0.0, 4000.0)));
+    ui.wait_frames(4);
     ui.hold(&[KeyCode::AltLeft]);
     ui.click("details.cat.pipelines");
     ui.release_keys(&[KeyCode::AltLeft]);
