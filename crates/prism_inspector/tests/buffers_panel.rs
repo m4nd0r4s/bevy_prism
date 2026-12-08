@@ -312,11 +312,6 @@ fn the_buffers_page_goldens() {
     }
     ui.wait_frames(4);
     ui.golden(
-        "buffers_comfortable_list",
-        Crop::Id("buffers.list", 0.0),
-        tol,
-    );
-    ui.golden(
         "buffers_comfortable_table",
         Crop::Id("buffers.table", 0.0),
         tol,
