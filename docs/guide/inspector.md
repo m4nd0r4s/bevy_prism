@@ -59,7 +59,7 @@ The panel is as tall as the window (it follows a resize). Each panel scrolls ver
 ```
 
 - **Six groups.** Materials, Textures, **Compute** (Jobs, Buffers, Dependencies), Nodes, **VFX** (Effects, Modules) and Problems. Each has an icon, a pillar color (the 2 px bar under the active tab and the 3 px stripe at the top of the zone), and a badge: an unsaved dot, or a count of jobs in error, graph problems and errors. A group opens on the sub-tab you left it on (and the last panel is remembered in `.prism/ui.ron`).
-- **Labels by width.** Every tab shows its label from 520 px of zone; between 400 and 520 only the active tab does; below 400 the strip is icons only and the labels are tooltips. The palette pill in the header becomes an icon under 440 px.
+- **Labels by width.** Every tab shows its label from 520 px of zone; between 400 and 520 only the active tab does; below 400 the strip is icons only and the labels are tooltips. The palette pill in the header becomes an icon under 440 px. **When the tabs do not fit** (a host's groups make seven, eight, nine of them) the ones that do not are taken out of the strip and listed behind a **"..." button** at its end; the active tab always shows (it takes the place of the tabs that give way), the button carries a dot when a hidden tab has a badge, and a click on it opens a menu of the hidden tabs with their `Ctrl+N`. The label rules above decide how wide a tab is; the overflow only decides which ones fit (`strip::tabs_that_fit`).
 - **The zone is resizable.** Drag its left edge (360 to 960 px, double click for 520), or use the commands `Zone width: 420 / 520 / 720` and `Maximize the panel`. It overlays the scene; the setting **Inset the scene viewport** cuts the scene cameras to the free area instead (it needs a separate camera with `IsDefaultUiCamera` for the UI: a camera's viewport would clip the inspector otherwise, and the setting says so). The width, the drawer and the sub-tabs are saved in `UiPrefs`.
 - **The breadcrumb** (`Prism ▸ Compute ▸ Buffers ▸ blades`) is clickable and shows what is selected.
 - **The bottom drawer** (`Ctrl+J`) has Problems (the error log), Code (a placeholder until U7) and **History** (the undo steps of the page that is open, §1.4). Its top edge resizes it.
@@ -102,6 +102,97 @@ fn plugin(app: &mut App) {
 - **The order.** Groups appear in the order registered, after Prism's. Registering the same id again replaces it in place.
 
 Prism's pages that read the model (Materials, Compute, ...) keep working as they were: the registry decides *which pages the shell has*, not what a page of Prism's shows.
+
+### Host status items
+
+The middle of the status bar is the host's as well as Prism's. A host adds an item, updates it and removes it at run time through the `HostStatus` resource, as it reports a group's badge through `PageStatus`:
+
+```rust
+use bevy::prelude::*;
+use prism_inspector::Panel;
+use prism_inspector::fonts::Icon;
+use prism_inspector::shell::{HostStatus, StatusItem, StatusTone};
+
+fn build_status(mut status: ResMut<HostStatus>, errors: u32, percent: Option<u32>) {
+    match (percent, errors) {
+        // "Building… 40%": a busy item shows a spinning icon.
+        (Some(p), _) => status.set(
+            StatusItem::new("studio.build", format!("Building… {p}%")).tone(StatusTone::Busy),
+        ),
+        (None, 0) => status.remove("studio.build"),
+        // "Build: 1 error": a click opens the Build page.
+        (None, n) => status.set(
+            StatusItem::new("studio.build", format!("Build: {n} error{}", if n == 1 { "" } else { "s" }))
+                .icon(Icon::Error)
+                .tone(StatusTone::Error)
+                .tooltip("Build", "The last build failed. Click for the log.")
+                .opens(Panel::new("studio.build")),
+        ),
+    }
+}
+```
+
+- **An item** is an id (setting the same id again replaces it), a text, an optional icon, a **tone** (`Neutral`, `Ok`, `Warning`, `Error`, `Busy`), an optional tooltip (`tooltip(title, body)`, or `tip(Tooltip)` for a shortcut and a link), an optional `order` (lower first; ties keep the order of the first `set`) and an optional **click**: `opens(Panel)`, `runs("command.id")` (a palette command) or `clickable()` (nothing but the message). Every click writes the `StatusItemClicked { id }` message too, for a host that handles it itself. An item with a click is a button: hover, focus ring, pointer cursor, `Enter` and `Space`.
+- **Cheap.** The bar is not rebuilt: each item is one entity made once, and only what differs is written (text, icon, color, tooltip, button). `HostStatus::generation` moves with a real change only, and the shell's systems wait for it, so a host that calls `set` with the same item **every frame** costs a comparison. An empty set takes no room in the bar.
+- **A busy item's spinner asks the loop for redraws** (`RequestRedraw`) while it is on screen and *Reduce motion* is off; this is the only place the shell asks for a frame by itself (a reactive loop sleeps otherwise). Remove or change the item when the work ends.
+- **Tests and scripts** find an item by its test id `shell.status.host.<id>`.
+
+`examples/host_pages.rs` shows a build item going from busy to an error.
+
+### Host undo
+
+A host that edits **documents of its own** (the Studio's text files, with their own stacks of invertible edits) plugs them into the shell's `Cmd+Z`, `Cmd+Shift+Z`, undo and redo buttons and History tab with a `HostHistory`, instead of recording closures in `UndoStack`:
+
+```rust
+use bevy::prelude::*;
+use prism_inspector::shell::{Group, Page, RegisterPage};
+use prism_inspector_core::{HistoryView, HostHistory, RegisterHostHistory};
+
+#[derive(Resource, Default)]
+struct Docs { labels: Vec<String>, applied: usize } // the host's own stack
+
+struct DocHistory;
+impl HostHistory for DocHistory {
+    // What the History tab's header says (usually the focused document's name).
+    fn title(&self, _: &World) -> String { "scene.ron".into() }
+    // The labels, oldest first, and how many are applied.
+    fn view(&self, w: &World) -> HistoryView {
+        let d = w.resource::<Docs>();
+        HistoryView { labels: d.labels.clone(), applied: d.applied }
+    }
+    fn undo(&self, w: &mut World) { /* take the step back: edit the text, mark dirty */ }
+    fn redo(&self, w: &mut World) { /* ... */ }
+    // `jump_to(world, applied)` has a default (undo or redo until `view` agrees); override it
+    // when the host can do it in one edit.
+}
+
+fn plugin(app: &mut App) {
+    app.init_resource::<Docs>()
+        .register_host_history("studio.doc", DocHistory)
+        .register_page(
+            Page::new("studio.hierarchy", "Hierarchy", Group::new("studio"))
+                // While this page is open, the scope is `UndoScope::Host("studio.doc")`.
+                .history("studio.doc"),
+        );
+}
+```
+
+- **The page declares its scope**, with `Page::history(id)`. A host that has many documents makes `view` answer for the focused one: which stack it is, is the host's business, not the shell's. Pages that name no history keep Prism's scopes (a host page with none has the global one).
+- **Why a trait and not closures.** `UndoStack` is a resource of `World` closures keyed by a closed enum of inspector objects; a Studio document keeps text edits that are inverted, which cannot drift from the file. A source the shell *queries* (labels, position, undo, redo, jump) lets the host keep its representation, its limits (the Studio keeps 100 steps like Prism) and its gestures. `UndoScope::Host(id)` is the same scope in `InspectorCommand::{Undo, Redo, UndoTo}` and in `HistoryState`, so the keys, the palette's `Undo ...` and `Redo ...`, the buttons, the toasts and scripts take one path whatever the scope.
+- The keys follow the rules of §1.4 (not while a text is being edited). The host's stack is untouched by pages that do not name it, and Prism's stacks by pages that do. `HistoryState` tracks the host's stack with the world (`view`/`title` are called every frame while the page is open: keep them cheap).
+
+### Wake diagnostics: what keeps the loop drawing
+
+A reactive host (`WinitSettings::desktop_app()`) draws a frame only when something asks: a window event, a device event, a user event (a thread's `WakeUp`), a `RequestRedraw` or the timeout. An idle application that draws 80 frames a second has *something* asking each frame. Run it with **`PRISM_WAKE_LOG=1`** (or add `prism_inspector::wake::WakeLogPlugin { frames: false }`; `PRISM_WAKE_LOG=frames` also prints one line per frame) and once a second the log says:
+
+```text
+wake: 21 frame(s) in 1.0 s; window events [CursorMoved x18, RedrawRequested x3], MouseMotion x0 (device),
+RequestRedraw x15 (shell spinners x15); resources changed [InspectorUi x20, UiCost x20] and 96 unnamed ones a
+frame on average; ui changed (nodes 1242, texts 245, fills 1200, transforms 1, visibility 0); shell open true,
+toasts false, spinners 1, window focused true
+```
+
+A second with 20 frames or more and little input is a `warn!` that names the likely cause (a `RequestRedraw` nearly every frame; `MouseMotion` with no window events, which are **device** events: set `react_to_device_events: false` in the `UpdateMode::Reactive` of `focused_mode`, the window events already carry the pointer; or nothing in the world, which points at a thread or the OS: a watcher's `WakeUp`) and lists the shell and model resources that changed in nearly every frame. Bevy only names resources with its `debug` feature, so the others are counted. Nothing of the shell asks for a redraw by itself except a busy status item's spinner (a test checks it: an open shell with a toast, a progress toast, a tooltip and a drawer asks for none).
 
 ### Disabling the inspector
 
