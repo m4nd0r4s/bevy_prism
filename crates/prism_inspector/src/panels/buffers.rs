@@ -1094,13 +1094,24 @@ pub(crate) fn export(world: &mut World, kind: Export) {
                 first + tab.rows.len() as u64
             ));
             let result = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text));
-            world.commands().trigger(match result {
-                Ok(()) => ShowToast::success(
-                    format!("Exported {} rows", tab.rows.len()),
-                    path.display().to_string(),
-                ),
+            let toast = match result {
+                Ok(()) => {
+                    // The full path, and *Open* (the editor: `$PRISM_EDITOR`).
+                    let shown = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    let id = world
+                        .resource_mut::<crate::shell::notify::ToastEffects>()
+                        .register(crate::shell::notify::ToastEffect::OpenFile(
+                            shown.display().to_string(),
+                        ));
+                    ShowToast::success(
+                        format!("Exported {} rows", tab.rows.len()),
+                        shown.display().to_string(),
+                    )
+                    .action(id, "Open")
+                }
                 Err(e) => ShowToast::error("Could not export", e.to_string()),
-            });
+            };
+            world.commands().trigger(toast);
         }
     }
 }

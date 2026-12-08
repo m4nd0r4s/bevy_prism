@@ -111,7 +111,8 @@ pub(crate) fn attach(world: &mut World) {
             .spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    height: Val::Px(420.0),
+                    height: Val::Vh(62.0),
+                    min_height: Val::Px(420.0),
                     flex_shrink: 0.0,
                     margin: UiRect::top(Val::Px(4.0)),
                     border: UiRect::all(Val::Px(1.0)),
@@ -130,6 +131,8 @@ pub(crate) fn attach(world: &mut World) {
         c.queue(move |w: &mut World| {
             if let Some(mut canvas) = w.get_mut::<NodeCanvas>(viewport) {
                 canvas.read_only = true;
+                // Text stays at 11 px or more (a port label is 12 px at zoom 1).
+                canvas.min_fit_zoom = 0.9;
                 canvas.active = true;
             }
         });

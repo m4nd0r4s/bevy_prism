@@ -274,6 +274,9 @@ pub struct NodeCanvas {
     /// The canvas draws [`ReadOnlyGraph`] (the GPU dependency graph) instead of the shader graph
     /// editor's session, and does not edit: it pans, zooms, selects, frames and answers hover.
     pub read_only: bool,
+    /// Framing the graph never zooms out below this (0: no floor): text stays readable and what
+    /// does not fit is reached by panning.
+    pub min_fit_zoom: f32,
     /// What the pointer is doing.
     pub gesture: Gesture,
     /// The pointer over the viewport, in view coordinates, as last seen.
@@ -669,6 +672,7 @@ pub fn spawn_node_canvas(
         size: Vec2::new(800.0, 600.0),
         active: false,
         read_only: false,
+        min_fit_zoom: 0.0,
         gesture: Gesture::Idle,
         pointer: Vec2::ZERO,
         canvas,

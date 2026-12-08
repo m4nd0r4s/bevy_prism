@@ -97,11 +97,11 @@ fn ms(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |v| format!("{v:.3}"))
 }
 
-fn list_rows(jobs: &[JobEntry]) -> Vec<ItemRow> {
+fn list_rows(jobs: &[JobEntry], ms_of: &dyn Fn(&JobEntry) -> Option<f64>) -> Vec<ItemRow> {
     jobs.iter()
         .map(|j| {
             let (label, _, icon, tag) = state_of(j);
-            let mut path = format!("{} · {} ms", j.dispatch, ms(j.gpu_ms));
+            let mut path = format!("{} · {} ms", j.dispatch, ms(ms_of(j)));
             if let Some(e) = error_of(j) {
                 path.push_str(" · ");
                 path.push_str(e);
@@ -277,6 +277,10 @@ pub struct ComputePanel {
     panel: Option<Entity>,
     header: Option<Header>,
     strip_key: Option<Vec<(String, GpuStage)>>,
+    ms_cache: HashMap<Entity, Option<f64>>,
+    ms_frame: u32,
+    #[allow(clippy::type_complexity)]
+    strip_seen: Option<((u64, u64, usize), Option<Entity>)>,
     banner_key: Option<Option<(String, String)>>,
     list_key: Option<(Vec<ItemRow>, Option<usize>)>,
     epoch: u32,
@@ -502,40 +506,52 @@ fn sync_header(
     children: &Query<&Children>,
 ) {
     let Some(h) = panel.header else { return };
-    let strip = timings.map(FrameStrip::of).unwrap_or_default();
-    // The summary and the strip.
-    let summary = if strip.unavailable() {
-        "GPU timings unavailable on this device".to_string()
-    } else if timings.is_none() || (strip.segments.is_empty() && strip.supported.is_none()) {
-        "Waiting for the GPU timings".to_string()
-    } else {
-        strip.summary()
-    };
-    if let Ok(mut t) = texts.get_mut(h.summary)
-        && t.0 != summary
-    {
-        t.0 = summary;
-    }
-    let key: Vec<(String, GpuStage)> = strip
-        .segments
-        .iter()
-        .map(|s| (s.name.clone(), s.stage))
-        .collect();
-    if panel.strip_key.as_ref() != Some(&key) {
-        panel.strip_key = Some(key);
-        clear(commands, children, h.strip);
-        for s in &strip.segments {
-            let tip = Tooltip::new(s.name.clone()).body(format!(
-                "{} · {:.3} ms{}",
-                s.stage.name(),
-                s.ms,
-                if s.runs > 1 {
-                    format!(" over {} runs", s.runs)
-                } else {
-                    String::new()
-                }
-            ));
-            commands
+    // The strip only changes with the timings or the selection: an idle page does no work here.
+    let seen = (
+        timings.map_or((0, 0, 0), |t| {
+            (t.frames, t.total_ms().to_bits(), t.nodes.len())
+        }),
+        selected,
+    );
+    'strip: {
+        if panel.strip_seen == Some(seen) {
+            break 'strip;
+        }
+        panel.strip_seen = Some(seen);
+        let strip = timings.map(FrameStrip::of).unwrap_or_default();
+        // The summary and the strip.
+        let summary = if strip.unavailable() {
+            "GPU timings unavailable on this device".to_string()
+        } else if timings.is_none() || (strip.segments.is_empty() && strip.supported.is_none()) {
+            "Waiting for the GPU timings".to_string()
+        } else {
+            strip.summary()
+        };
+        if let Ok(mut t) = texts.get_mut(h.summary)
+            && t.0 != summary
+        {
+            t.0 = summary;
+        }
+        let key: Vec<(String, GpuStage)> = strip
+            .segments
+            .iter()
+            .map(|s| (s.name.clone(), s.stage))
+            .collect();
+        if panel.strip_key.as_ref() != Some(&key) {
+            panel.strip_key = Some(key);
+            clear(commands, children, h.strip);
+            for s in &strip.segments {
+                let tip = Tooltip::new(s.name.clone()).body(format!(
+                    "{} · {:.3} ms{}",
+                    s.stage.name(),
+                    s.ms,
+                    if s.runs > 1 {
+                        format!(" over {} runs", s.runs)
+                    } else {
+                        String::new()
+                    }
+                ));
+                commands
                 .spawn((
                     Node {
                         flex_grow: bar_ms(s.ms),
@@ -561,31 +577,32 @@ fn sync_header(
                         }
                     },
                 );
-        }
-    } else {
-        // The bars grow and shrink with the times; the selected job's bar is brighter.
-        let selected_name = selected
-            .and_then(|e| model.jobs.iter().find(|j| j.entity == e))
-            .map(|j| j.name.as_str());
-        for (e, b, mut bg) in bars.iter_mut() {
-            let Some(s) = strip.segments.iter().find(|s| s.name == b.0) else {
-                continue;
-            };
-            if let Ok(mut n) = nodes.get_mut(e) {
-                let g = bar_ms(s.ms);
-                if n.flex_grow != g {
-                    n.flex_grow = g;
-                }
             }
-            let c = theme.color(stage_token(s.stage)).with_alpha(
-                if selected_name == Some(b.0.as_str()) {
-                    1.0
-                } else {
-                    0.7
-                },
-            );
-            if bg.0 != c {
-                bg.0 = c;
+        } else {
+            // The bars grow and shrink with the times; the selected job's bar is brighter.
+            let selected_name = selected
+                .and_then(|e| model.jobs.iter().find(|j| j.entity == e))
+                .map(|j| j.name.as_str());
+            for (e, b, mut bg) in bars.iter_mut() {
+                let Some(s) = strip.segments.iter().find(|s| s.name == b.0) else {
+                    continue;
+                };
+                if let Ok(mut n) = nodes.get_mut(e) {
+                    let g = bar_ms(s.ms);
+                    if n.flex_grow != g {
+                        n.flex_grow = g;
+                    }
+                }
+                let c = theme.color(stage_token(s.stage)).with_alpha(
+                    if selected_name == Some(b.0.as_str()) {
+                        1.0
+                    } else {
+                        0.7
+                    },
+                );
+                if bg.0 != c {
+                    bg.0 = c;
+                }
             }
         }
     }
@@ -695,6 +712,7 @@ pub(crate) fn update(
         panel.card_host = None;
         panel.panel = None;
         panel.strip_key = None;
+        panel.strip_seen = None;
         panel.banner_key = None;
         panel.list_key = None;
     }
@@ -710,7 +728,15 @@ pub(crate) fn update(
     let selected = ui
         .job
         .and_then(|e| model.jobs.iter().position(|j| j.entity == e));
-    let rows = list_rows(&model.jobs);
+    // The times on the rows are refreshed a few times a second: a number that changes every frame
+    // would refill the list every frame.
+    if model.frame.wrapping_sub(panel.ms_frame) >= 15 || panel.ms_cache.len() != model.jobs.len() {
+        panel.ms_frame = model.frame;
+        panel.ms_cache = model.jobs.iter().map(|j| (j.entity, j.gpu_ms)).collect();
+    }
+    let cache = std::mem::take(&mut panel.ms_cache);
+    let rows = list_rows(&model.jobs, &|j| cache.get(&j.entity).copied().flatten());
+    panel.ms_cache = cache;
     if panel.list_key.as_ref() != Some(&(rows.clone(), selected)) {
         if let Ok(mut l) = lists.get_mut(list) {
             l.pillar = PILLAR;
@@ -765,10 +791,15 @@ pub(crate) fn update(
         spec,
         &prefs,
     );
-    // A job has four short categories: they all open (the page is for reading them).
+    // Status and Timing open (the page is for reading them); Dispatch and the Thread inspector
+    // open on a click, so an idle page does not carry their controls (§7.1: idle CPU).
     commands.queue(move |w: &mut World| {
         if let Some(mut d) = w.get_mut::<crate::widgets::kit::DetailsPanel>(p) {
-            d.expand_all();
+            for id in ["status", "timing"] {
+                d.expanded.insert(id.to_string());
+            }
+            d.collapsed.clear();
+            d.rebuild();
         }
     });
     panel.card_host = Some(card);
@@ -825,12 +856,20 @@ fn build_card(commands: &mut Commands, theme: &PrismTheme, parent: Entity, j: &J
             Some(Icon::Pause),
         );
     }
-    commands.spawn((
-        Text::new(format!("{} · {}", j.kind, j.dispatch)),
-        theme.text(TextRole::MonoSmall),
-        TextColor(theme.color(token::TEXT_SECONDARY)),
-        ChildOf(card),
-    ));
+    // The kernel and the dispatch, whichever of them is known (no empty field, no stray separator).
+    let line = [j.kind.as_str(), j.dispatch.as_str()]
+        .into_iter()
+        .filter(|p| !p.is_empty() && *p != "—")
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if !line.is_empty() {
+        commands.spawn((
+            Text::new(line),
+            theme.text(TextRole::MonoSmall),
+            TextColor(theme.color(token::TEXT_SECONDARY)),
+            ChildOf(card),
+        ));
+    }
 }
 
 /// A static line of text in a row.
@@ -990,8 +1029,11 @@ fn details_spec(theme: &PrismTheme, j: &JobEntry, budget: f32, thread: UVec3) ->
             }),
         },
     ];
-    let mut dispatch = vec![
-        text_row("kernel", "Kernel", j.kind.clone(), true, theme),
+    let mut dispatch = Vec::new();
+    if !j.kind.is_empty() {
+        dispatch.push(text_row("kernel", "Kernel", j.kind.clone(), true, theme));
+    }
+    dispatch.extend([
         text_row("dispatch", "Dispatch", j.dispatch.clone(), true, theme),
         text_row(
             "stage",
@@ -1000,7 +1042,7 @@ fn details_spec(theme: &PrismTheme, j: &JobEntry, budget: f32, thread: UVec3) ->
             false,
             theme,
         ),
-    ];
+    ]);
     if !j.resources.is_empty() {
         dispatch.push(text_row(
             "resources",
@@ -1341,6 +1383,10 @@ pub(crate) fn sync(
     }
     let find = |e: Entity| model.jobs.iter().find(|j| j.entity == e);
     for (l, mut t) in &mut texts {
+        // The numbers refresh eight times a second (the first fill is at once).
+        if !t.0.is_empty() && model.frame % 8 != 0 {
+            continue;
+        }
         let Some(j) = find(l.1) else { continue };
         let s = match l.0 {
             Live::Last => format!("{} ms", ms(j.gpu_ms)),
@@ -1366,6 +1412,10 @@ pub(crate) fn sync(
         }
     }
     for (chart, mut plot) in &mut plots {
+        // The chart moves fifteen times a second (the first fill is at once).
+        if !plot.samples.is_empty() && model.frame % 4 != 0 {
+            continue;
+        }
         let Some(j) = find(chart.0) else { continue };
         let budget = panel.budgets.get(&j.name).copied().unwrap_or(0.0);
         let max = j.history.iter().copied().fold(0.0f32, f32::max);

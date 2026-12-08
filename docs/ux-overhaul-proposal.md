@@ -1816,11 +1816,25 @@ Session U9 "Compute, Buffers, Dependencies and Problems" (bead prism-az1.11, wit
 
 ### Remaining differences from the references (honestly)
 
-Against the U4 pages and `inspector_shell.png`: the Compute and Buffers pages have the same list, chips, card and Details look; the frame strip and the chart are new elements without a mockup. In the real window the strip is dominated by the longest job (two visible colors for four jobs); there is no stage legend. The Dependencies canvas is small in the 420 px box for a tall graph (Fit favors the width), and its boxes are the 200 px node of the shader editor with `RAW buf6` rows rather than `node_editor.png`'s typed ports. The Problems card has no marked source line (the diagnostic text is shown as the collector made it). The pictures are 2560 px full windows (about 4 MB each): the zone is the right fifth.
+Against the U4 pages and `inspector_shell.png`: the Compute and Buffers pages have the same list, chips, card and Details look; the frame strip and the chart are new elements without a mockup. In the real window the strip is dominated by the longest job (two visible colors for four jobs); there is no stage legend. The Dependencies canvas frames the graph at a zoom of at least 0.9 (text at 11 px or more) in a box that is 62% of the window high, from its top left corner; a graph wider than the 520 px zone does not fit, and the first two columns show with the minimap (`Ctrl+M`) for the rest. Its boxes are the 200 px node of the shader editor with `RAW buf6` rows rather than `node_editor.png`'s typed ports. The table above it stays: it adds the stage and the last GPU ms, which the boxes do not show. The Problems card has no marked source line (the diagnostic text is shown as the collector made it). The pictures are 2560 px full windows (about 4 MB each): the zone is the right fifth. They are taken 60 frames after the page opens (`PRISM_INSPECTOR_SHOTS` lengthens the script's shell phase from 500 to 740 frames): the status bar's `UI` figure is a mean over the last frames, so a picture taken eight frames after a page opened (the first pictures: `UI 14.1`) showed the build, not the idle cost. Now `UI 2.7` in the same debug run, with 168 ms frames from the 1M blades.
+
+### Idle cost of the four pages (release, M4 Pro, `PRISM_UI_BENCH=1`, grass; the machine was busier than in U3, closed is 1.94 ms against 1.21)
+
+The `UI 14.1` of the first picture was the build, not the idle cost (above). Measured: main-world ms per frame, closed 1.94.
+
+| Page | Entities over closed | First 3 frames (avg main-world ms) | Open, idle | Over closed | Budget |
+|---|---|---|---|---|---|
+| Compute (Jobs) | +339 | 2.87 | 2.70 | **+0.76** | +0.9 |
+| Buffers | +508 | 3.61 | 2.69 | **+0.75** | +0.9 |
+| Dependencies (canvas) | +493 | 3.89 | 2.41 | **+0.47** | +0.5 canvas idle |
+| Problems | +227 | 4.18 | 2.37 | **+0.43** | +0.9 |
+| (Materials, for reference) | +331 | 7.12 | 2.71 | +0.77 | |
+
+Before the fix Compute was +0.94 (2.88). Switching the systems off one by one showed that the page's own systems cost 0.03 and its Details panel (four open categories, five number fields, a chart) cost 0.6: Dispatch and the Thread inspector now open on a click, so an idle page does not carry their controls (the strip, the list's times and the live texts also refresh only when their numbers change or a few times a second). Nothing on the read-only canvas or the strip worked every frame. The rows are `RESULT ui ...` of the existing bench, which already walks Compute, Buffers, Graph and Errors.
 
 ### Scripted checks changed
 
-`grass`: the Graph step no longer reads `GraphView` (retired); it checks that the read-only canvas has a box per node, a wire per edge, and that the whole graph is in the view. It passes with 4 jobs, a 1,000,000-row table, and the dependency canvas `(6 boxes, 10 wires, fits)`. Nothing else changed.
+`grass`: the Graph step no longer reads `GraphView` (retired); it checks that the read-only canvas has a box per node, a wire per edge, a zoom of at least 0.89 and its first nodes in view. It passes with 4 jobs, a 1,000,000-row table, and the dependency canvas `(6 boxes, 10 wires, readable)`. The shell phase takes 740 frames instead of 500 only when `PRISM_INSPECTOR_SHOTS` is set (the four U9 pictures). Nothing else changed.
 
 ### Gate
 
@@ -1833,5 +1847,5 @@ Beads under prism-az1 (`ux`): .108 (CPU timings, status chip, stage legend, pers
 ### Decisions for the author
 
 1. Retiring `widgets::graph_view` and its tests is final for 0.x, or keep a thin shim?
-2. A buffer export writes to `.prism/exports/` in the working directory: acceptable, or ask for a path (a native dialog is not available)?
+2. (Answered: `.prism/exports/` is fine if the toast shows the full path with an *Open* action; the export toast shows the full path and has an *Open* action, the editor command.)
 3. `serde_json` is a dev-dependency of `prism_inspector_core` (it was already in the lock through Bevy): acceptable?

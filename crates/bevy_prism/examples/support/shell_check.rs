@@ -27,7 +27,11 @@ use bevy_prism::inspector::shell::{DrawerTab, PageRegistry, ShellLayout, ShellMe
 use bevy_prism::inspector::{CurrentView, InspectorUi, InspectorUiCommand, Panel, ViewSelection};
 
 /// Frames the phase takes (the script that includes it skips this many frames of its own).
-pub const LEN: u32 = 500;
+/// The frames the phase takes: 500, and 740 more when `PRISM_INSPECTOR_SHOTS` asks for the pictures
+/// of the Compute pages (they wait for the page to settle, so they take their time).
+pub fn len() -> u32 {
+    if std::env::var("PRISM_INSPECTOR_SHOTS").is_ok() { 740 } else { 500 }
+}
 
 /// What the phase found.
 #[derive(Resource, Default)]
@@ -299,6 +303,29 @@ fn program() -> Vec<(u32, Act)> {
             w.write_message(InspectorUiCommand::Show(Panel::Materials));
         }),
     );
+    // ---- 6. the pictures of the Compute pages (U9), taken once the page has settled: the status
+    // bar's UI cost is a mean over the last frames, so it only means something after the build.
+    for (panel, name) in std::env::var("PRISM_INSPECTOR_SHOTS").map_or(vec![], |_| {
+        vec![
+            (Panel::Compute, "u9_compute"),
+            (Panel::Buffers, "u9_buffers"),
+            (Panel::Graph, "u9_dependencies"),
+            (Panel::Errors, "u9_problems"),
+        ]
+    }) {
+        at(
+            2,
+            Box::new(move |w, _| {
+                w.write_message(InspectorUiCommand::Show(panel));
+            }),
+        );
+        at(
+            60,
+            Box::new(move |w, _| {
+                shot(w, name);
+            }),
+        );
+    }
     at(
         8,
         Box::new(|w, o| {
@@ -308,7 +335,7 @@ fn program() -> Vec<(u32, Act)> {
             );
         }),
     );
-    assert!(t < LEN, "the phase takes {t} frames, LEN is {LEN}");
+    assert!(t < len(), "the phase takes {t} frames, len() is {}", len());
     p
 }
 

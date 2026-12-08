@@ -144,12 +144,12 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
     if frame < START {
         return;
     }
-    if (SHELL_START..SHELL_START + shell_check::LEN).contains(&f) {
+    if (SHELL_START..SHELL_START + shell_check::len()).contains(&f) {
         shell_check::run(world, f - SHELL_START);
         world.flush();
         return;
     }
-    let f = if f >= SHELL_START + shell_check::LEN { f - shell_check::LEN } else { f };
+    let f = if f >= SHELL_START + shell_check::len() { f - shell_check::len() } else { f };
     match f {
         0 => {
             world.write_message(InspectorUiCommand::Open(true));
@@ -424,7 +424,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                 .resource_mut::<InspectorScript>()
                 .ok(cull && mat, format!("Graph: {} nodes ({})", names.len(), names.join(", ")));
             // U9: the graph is drawn by the node canvas in read-only mode: a box per node, a wire
-            // per edge, and the whole graph is in the view (the page fits it when it opens).
+            // per edge, at a readable zoom with the first nodes in view (the page frames it when it opens).
             let canvas = {
                 let mut q = world.query::<&bevy_prism::inspector::widgets::NodeCanvas>();
                 q.iter(world).find(|c| c.read_only).map(|c| {
@@ -439,17 +439,17 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
                         c.boxes.len(),
                         c.wire_list.len(),
                         c.size,
-                        r.is_some_and(|r| {
-                            r.min.x >= view.min.x - 0.5
-                                && r.max.x <= view.max.x + 0.5
-                                && r.min.y >= view.min.y - 0.5
-                                && r.max.y <= view.max.y + 0.5
-                        }),
+                        // Readable (text at 11 px or more) and starting in view: the whole graph
+                        // when it fits, else its first nodes (the rest is a pan away).
+                        c.zoom >= 0.89
+                            && r.is_some_and(|r| {
+                                r.min.x >= view.min.x - 0.5 && r.min.y >= view.min.y - 0.5
+                            }),
                     )
                 })
             };
             let text = format!(
-                "Dependencies canvas: {canvas:?} (boxes, wires, size, fits) for {} nodes and {} edges",
+                "Dependencies canvas: {canvas:?} (boxes, wires, size, readable) for {} nodes and {} edges",
                 g.nodes.len(),
                 g.edges.len()
             );

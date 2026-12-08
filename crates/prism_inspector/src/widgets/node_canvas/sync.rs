@@ -1032,6 +1032,21 @@ pub(crate) fn sync_canvas(
             c.sync.frame_all = false;
             if let Some(r) = geom::bounds_of(c.boxes.iter(), false) {
                 let (z, o) = geom::frame(r, c.size, 40.0, c.max_zoom);
+                // A canvas that must stay readable does not zoom out below its floor: what does
+                // not fit is reached by panning (the minimap shows where), and the graph starts
+                // at the top left corner, where its first nodes are.
+                let (z, o) = if z < c.min_fit_zoom {
+                    let z = c.min_fit_zoom.min(c.max_zoom);
+                    let clipped = r.width() * z > c.size.x || r.height() * z > c.size.y;
+                    let o = if clipped {
+                        Vec2::splat(24.0) - r.min * z
+                    } else {
+                        c.size * 0.5 - r.center() * z
+                    };
+                    (z, o)
+                } else {
+                    (z, o)
+                };
                 c.set_view(z, o);
             }
         }
