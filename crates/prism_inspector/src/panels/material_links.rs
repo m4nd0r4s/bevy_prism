@@ -82,9 +82,14 @@ pub struct MaterialUsers {
 
 /// The name an entity goes by in the list.
 fn entity_name(world: &World, e: Entity) -> String {
-    world
+    let name = world
         .get::<Name>(e)
-        .map_or_else(|| format!("Entity {}", e.index()), |n| n.to_string())
+        .map_or_else(|| format!("Entity {}", e.index()), |n| n.to_string());
+    if world.get::<prism_instances::InstancedMaterial>(e).is_some() {
+        format!("{name} · instanced")
+    } else {
+        name
+    }
 }
 
 /// Builds the block under the card.
@@ -228,7 +233,18 @@ pub(crate) fn refresh_users(world: &mut World) {
             return;
         }
     }
-    let list = prism_asset::material_users(world, id);
+    let mut list = prism_asset::material_users(world, id);
+    // Instanced draws (`GpuInstances` with an `InstancedMaterial`) hold the handle in their own
+    // component, not in a `MeshMaterial3d`.
+    if let Some(mut q) = world.try_query::<(Entity, &prism_instances::InstancedMaterial)>() {
+        list.extend(
+            q.iter(world)
+                .filter(|(_, m)| m.material().id() == id)
+                .map(|(e, _)| e),
+        );
+    }
+    list.sort();
+    list.dedup();
     // The inspector's own preview sphere is not the app's.
     let users: Vec<(Entity, String)> = list
         .into_iter()

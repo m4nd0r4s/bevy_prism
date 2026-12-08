@@ -20,17 +20,22 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::text::EditableText;
 use bevy::window::PrimaryWindow;
-use bevy_prism::debug::DebugSettings;
+use bevy_prism::debug::{DebugSettings, DebugView};
 use bevy_prism::example::ExampleCaptures;
+use bevy_prism::inspector::ViewCommand;
+use bevy_prism::inspector::panels::legend::{LegendCard, legend_of};
+use bevy_prism::inspector::panels::material_links::MaterialUsers;
+use bevy_prism::inspector::panels::pixel_card::{PixelCard, PixelCardState, ScenePixelClicked};
+use bevy_prism::inspector::panels::textures::{TexViewer, TexturesPanel};
 use bevy_prism::inspector::shell::palette::PaletteState;
 use bevy_prism::inspector::shell::{DrawerTab, PageRegistry, ShellLayout, ShellMetrics};
 use bevy_prism::inspector::{CurrentView, InspectorUi, InspectorUiCommand, Panel, ViewSelection};
 
 /// Frames the phase takes (the script that includes it skips this many frames of its own).
-/// The frames the phase takes: 500, and 740 more when `PRISM_INSPECTOR_SHOTS` asks for the pictures
-/// of the Compute pages (they wait for the page to settle, so they take their time).
+/// The frames the phase takes: the length of its program and a margin. `PRISM_INSPECTOR_SHOTS`
+/// asks for pictures, which wait for each page and each mode to settle, so the program is longer.
 pub fn len() -> u32 {
-    if std::env::var("PRISM_INSPECTOR_SHOTS").is_ok() { 740 } else { 500 }
+    program_cached().iter().map(|(f, _)| *f).max().unwrap_or(0) + 12
 }
 
 /// What the phase found.
@@ -326,6 +331,219 @@ fn program() -> Vec<(u32, Act)> {
             }),
         );
     }
+    // ---- 7. U10: the Textures viewer with a real pointer, the pixel card, the legend of every
+    // view mode, the Buffers table and the Materials card's links. Pictures wait for the page to
+    // settle (60 frames) or, after a state change, a few frames.
+    let long = std::env::var("PRISM_INSPECTOR_SHOTS").is_ok();
+    let settle: u32 = if long { 62 } else { 6 };
+    at(
+        2,
+        Box::new(|w, _| {
+            w.write_message(InspectorUiCommand::Show(Panel::Textures));
+            let scene = w.resource::<ExampleCaptures>().offscreen_image().map(Handle::id);
+            if let Some(id) = scene {
+                w.write_message(InspectorUiCommand::SelectTexture(id));
+            }
+        }),
+    );
+    at(
+        settle,
+        Box::new(|w, _| {
+            if let Some(c) = viewer_center(w) {
+                move_pointer(w, c);
+            }
+        }),
+    );
+    for _ in 0..3 {
+        at(
+            3,
+            Box::new(|w, _| {
+                if let Some(c) = viewer_center(w) {
+                    pointer(
+                        w,
+                        c,
+                        PointerAction::Scroll {
+                            unit: bevy::input::mouse::MouseScrollUnit::Line,
+                            x: 0.0,
+                            y: 2.0,
+                            phase: bevy::input::touch::TouchPhase::Moved,
+                        },
+                    );
+                }
+            }),
+        );
+    }
+    at(
+        6,
+        Box::new(|w, o| {
+            let id = w.resource::<InspectorUi>().texture;
+            let zoomed = id.and_then(|id| w.resource::<TexturesPanel>().view(id).scale);
+            o.ok(
+                zoomed.is_some_and(|s| s > 0.0),
+                format!("Textures: the wheel over the viewer zooms ({zoomed:?} px per texel)"),
+            );
+            // A drag pans: press, move, release.
+            if let Some(c) = viewer_center(w) {
+                button(w, c, true);
+                w.insert_resource(DragFrom(c));
+            }
+        }),
+    );
+    for k in 1..=3 {
+        at(
+            2,
+            Box::new(move |w, _| {
+                if let Some(from) = w.get_resource::<DragFrom>().map(|d| d.0) {
+                    move_pointer(w, from + Vec2::new(14.0, 8.0) * k as f32);
+                }
+            }),
+        );
+    }
+    at(
+        2,
+        Box::new(|w, o| {
+            let to = w.get_resource::<PointerAt>().map(|p| p.0);
+            if let Some(to) = to {
+                button(w, to, false);
+            }
+            let id = w.resource::<InspectorUi>().texture;
+            let center = id.map(|id| w.resource::<TexturesPanel>().view(id).center);
+            o.ok(
+                center.is_some_and(|c| (c - Vec2::splat(0.5)).length() > 1e-3),
+                format!("Textures: a drag pans the image (center {center:?})"),
+            );
+            // Channels and the readout over the image.
+            prism_inspector::shell::commands::run_by_id(w, "textures.channel.b");
+        }),
+    );
+    at(
+        settle.max(40),
+        Box::new(|w, o| {
+            let texel = w.resource::<bevy_prism::inspector_core::InspectorState>().texel().cloned();
+            o.ok(
+                texel.as_ref().is_some_and(|t| t.value.is_some()),
+                format!("Textures: the pixel context reads {:?}", texel.map(|t| t.describe())),
+            );
+            shot(w, "u10_textures");
+            // Back to Fit for the pages that follow.
+            prism_inspector::shell::commands::run_by_id(w, "textures.fit");
+            prism_inspector::shell::commands::run_by_id(w, "textures.channel.b");
+        }),
+    );
+
+    // The pixel card: three clicks on the scene (the card opens at the last, the history keeps
+    // the other two).
+    at(
+        2,
+        Box::new(|w, _| {
+            w.write_message(InspectorUiCommand::Show(Panel::Materials));
+        }),
+    );
+    // The first selection builds the debug variant of the materials, which takes a while; each
+    // next click waits for the report of the one before.
+    at(8, Box::new(|w, _| w.insert_resource(PixelClicks::default())));
+    for _ in 0..140 {
+        at(1, Box::new(|w, _| advance_pixel_clicks(w)));
+    }
+    at(
+        4,
+        Box::new(|w, o| {
+            let st = w.resource::<PixelCardState>();
+            let (open, shown, history) = (st.open, st.data.is_some(), st.history.len());
+            let cards = {
+                let mut q = w.query::<&PixelCard>();
+                q.iter(w).count()
+            };
+            o.ok(
+                open && shown && cards == 1 && history >= 2,
+                format!(
+                    "the pixel card is up with its data ({history} pixels in the history, {cards} card)"
+                ),
+            );
+        }),
+    );
+    at(if long { 40 } else { 2 }, Box::new(|w, _| shot(w, "u10_pixel_card")));
+
+    // The legend of every view mode, with a picture of each.
+    let modes = [
+        DebugView::BaseColor,
+        DebugView::Normal,
+        DebugView::Roughness,
+        DebugView::Metallic,
+        DebugView::Occlusion,
+        DebugView::Emissive,
+        DebugView::Alpha,
+        DebugView::MaterialId,
+        DebugView::VariantId,
+        DebugView::Overdraw,
+        DebugView::NanInf,
+        DebugView::Complexity,
+    ];
+    for v in modes {
+        at(
+            2,
+            Box::new(move |w, _| {
+                w.write_message(ViewCommand::Set(ViewSelection::Prism(v)));
+            }),
+        );
+        at(
+            if long { 36 } else { 4 },
+            Box::new(move |w, o| {
+                let title = {
+                    let mut q = w.query::<&LegendCard>();
+                    q.iter(w).next().map(|c| legend_of(c.0).map(|l| l.title))
+                };
+                o.ok(
+                    title == Some(Some(v.title())),
+                    format!("the legend of {} shows ({title:?})", v.name()),
+                );
+                shot(w, &format!("u10_legend_{}", v.name()));
+            }),
+        );
+    }
+    at(
+        2,
+        Box::new(|w, _| {
+            w.write_message(ViewCommand::Set(ViewSelection::Prism(DebugView::Lit)));
+            w.write_message(InspectorUiCommand::Show(Panel::Buffers));
+        }),
+    );
+    at(
+        4,
+        Box::new(|w, o| {
+            let cards = {
+                let mut q = w.query::<&LegendCard>();
+                q.iter(w).count()
+            };
+            o.ok(cards == 0, "Lit has no legend card");
+        }),
+    );
+    // The Buffers table, with its columns fitted.
+    at(settle, Box::new(|w, _| shot(w, "u10_buffers")));
+    // The Materials card's links: the grass material is used by the blades.
+    at(
+        2,
+        Box::new(|w, _| {
+            let grass = w
+                .resource::<bevy_prism::inspector_core::InspectorModel>()
+                .materials
+                .iter()
+                .find(|m| m.type_name.ends_with("Grass"))
+                .map(|m| m.id);
+            w.write_message(InspectorUiCommand::Show(Panel::Materials));
+            if let Some(id) = grass {
+                w.write_message(InspectorUiCommand::SelectMaterial(id));
+            }
+        }),
+    );
+    at(
+        settle.max(30),
+        Box::new(|w, o| {
+            let n = w.resource::<MaterialUsers>().users.len();
+            o.ok(n >= 1, format!("the Materials card lists {n} user(s) of the grass material"));
+            shot(w, "u10_materials");
+        }),
+    );
     at(
         8,
         Box::new(|w, o| {
@@ -335,8 +553,69 @@ fn program() -> Vec<(u32, Act)> {
             );
         }),
     );
-    assert!(t < len(), "the phase takes {t} frames, len() is {}", len());
     p
+}
+
+/// The scene clicks of the pixel card step: which one is next and where the last one went.
+#[derive(Resource, Default)]
+struct PixelClicks {
+    next: usize,
+    last: Option<UVec2>,
+}
+
+const CLICKS: [(f32, f32); 3] = [(0.30, 0.85), (0.38, 0.88), (0.22, 0.82)];
+
+/// Clicks the next scene pixel once the report of the previous one has arrived.
+fn advance_pixel_clicks(world: &mut World) {
+    let reported = world
+        .get_resource::<bevy_prism::debug::DebugReports>()
+        .and_then(|r| r.pixel.as_ref().map(|p| p.pos));
+    let (next, last) = {
+        let c = world.resource::<PixelClicks>();
+        (c.next, c.last)
+    };
+    if next >= CLICKS.len() || (last.is_some() && reported != last) {
+        return;
+    }
+    let (fx, fy) = CLICKS[next];
+    click_scene_pixel(world, fx, fy);
+    let pos = {
+        use bevy_prism::example::ExampleCaptureCamera;
+        let mut q = world.query_filtered::<&Camera, With<ExampleCaptureCamera>>();
+        q.iter(world)
+            .next()
+            .and_then(Camera::physical_target_size)
+            .map(|s| (s.as_vec2() * Vec2::new(fx, fy)).as_uvec2())
+    };
+    let mut c = world.resource_mut::<PixelClicks>();
+    c.next += 1;
+    c.last = pos;
+}
+
+/// The center of the viewer of the Textures page, UI px.
+fn viewer_center(world: &mut World) -> Option<Vec2> {
+    let mut q = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<TexViewer>>();
+    q.iter(world).next().map(|(c, t)| t.affine().translation * c.inverse_scale_factor())
+}
+
+/// A click on the scene at a fraction of the window: selects that pixel of the capture camera and
+/// opens the card (what the click handler sends).
+pub fn click_scene_pixel(world: &mut World, fx: f32, fy: f32) {
+    use bevy_prism::example::ExampleCaptureCamera;
+    let cam = {
+        let mut q = world.query_filtered::<(Entity, &Camera), With<ExampleCaptureCamera>>();
+        q.iter(world).next().and_then(|(e, c)| c.physical_target_size().map(|s| (e, s)))
+    };
+    let Some((camera, size)) = cam else { return };
+    let pos = (size.as_vec2() * Vec2::new(fx, fy)).as_uvec2();
+    let window = world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(world)
+        .map(|w| Vec2::new(w.width(), w.height()))
+        .unwrap_or(Vec2::new(1280.0, 720.0));
+    let scale = world.get_resource::<UiScale>().map_or(1.0, |s| s.0);
+    world.write_message(bevy_prism::inspector_core::InspectorCommand::SelectPixel { camera, pos });
+    world.write_message(ScenePixelClicked { camera, pos, ui: window * Vec2::new(fx, fy) / scale });
 }
 
 /// Runs the step of frame `f` of the phase (frames since it began), if there is one.

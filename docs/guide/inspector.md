@@ -274,6 +274,10 @@ Note: once opened, the preview adds a second `Camera3d` to the app (inactive whe
 
 The **Pipelines** category shows the `prism_material_<name>_*` passes and the state of each one.
 
+**What the card links to** (U10, prism-az1.57). Under the card: the **shader path** is a link (a click opens the WESL file in the editor, `$PRISM_EDITOR`); **Used by n entities** lists the entities that draw with the material (a `MeshMaterial3d`, a `StandardMaterial`, a dynamic material, or an `InstancedMaterial`; the inspector's own preview sphere is left out), each with **Select in scene**, which projects the entity through the 3D camera and selects that pixel as a click would (the pixel card opens on it); and **Drag to assign** is a handle you drag from the card onto an object of the scene: the object under the pointer (a ray against the bounds of the meshes) takes the material through `AssignMaterial`.
+
+![Materials: Used by](../img/u10/grass_materials.png)
+
 ### Compute (Jobs)
 
 The page opens on the **frame strip**: every node of the last resolved frame as a bar on one time axis, in execution order, colored by stage, with the total and the longest named (`Total 1.164 ms · longest cull_grass 0.885 ms`). Hover a bar for its stage and time, click it to select its job. The numbers are `PrismTimings`' own; on a device without timestamp queries the strip says "GPU timings unavailable on this device". Under it, the **transport**: **Pause** (`P`), **Resume** (`R`) and **Step** (`.`) act on the selected job (the same as the palette's `Pause`, `Resume all jobs`, `Step jobs one frame`).
@@ -292,13 +296,14 @@ The selected job is a header card and a Details panel with four categories:
 
 The list shows the storage buffers (chips Typed, Raw, In use; the element, row count and size on the second line; pinned buffers first). The selected buffer is a virtual table with columns named and typed after the `GpuType`'s WGSL declaration (`position · vec3f`), numbers aligned to the right and the index first. Only the visible rows exist and only they are read from the GPU, so the 1M blades of `grass` cost no more than a thousand rows.
 
+- **Columns fit their values** (prism-az1.112): a column is as wide as its widest cell or title (it only grows while you scroll, so columns do not jump), a cell that would be wider than 360 px ends with `…`, and a table wider than its box **scrolls sideways** (a sideways wheel or trackpad gesture, or the bar under the rows). Nothing is clipped without a way to see it; the layout walker checks the cells at three widths.
 - **Row** field: go to a row (the window scrolls there and selects it). **Copy row** (`Cmd+C` on the selected row) puts one line of tab-separated values on the clipboard.
 - **Copy CSV**, **Export CSV** and **Export JSON** take the rows in view; the files go to `.prism/exports/<buffer>_<first>-<last>.csv` and a toast names the path.
 - **Pin** keeps a buffer at the top of the list.
 - A buffer with no reflection (made outside `GpuAssets`) has a **format** field: `f32x3, u32, f32` decodes its bytes (types `f32`, `u32`, `i32`, with `x2` to `x4`; packed, no padding), remembered per buffer.
 - A histogram of any `f32` column of the rows read (**Next column** cycles), with its range on the y axis; the NaN/Inf count in the rows read turns red when it is not zero.
 
-![Buffers](../img/u9/grass_buffers.png)
+![Buffers](../img/u10/grass_buffers.png)
 
 A buffer created without `BufferUsages::COPY_SRC` cannot be read back: the page says "not readable", names the fix (`Add BufferUsages::COPY_SRC where it is made`) with a copy button, and the info line keeps "not readable (no COPY_SRC)". `GpuBuffer`s, `MaterialGlobals` and the instance arrays have `COPY_SRC`; add it with `GpuBufferDesc::add_usage(BufferUsages::COPY_SRC)` if you override the usage.
 
@@ -310,23 +315,29 @@ The `prism_graph` DAG (jobs, render systems and consumer materials) drawn with *
 
 ### Textures
 
-The panel lists the live `Image`s and shows the selected one with channels (R/G/B/A), mip and exposure. The viewer draws:
+The list (chips **All**, **2D**, **Volumes**, **Targets**; the font atlas pages are hidden until the **Font atlases** chip is on) shows the live `Image`s with their size and format; the selected one has a card (format, size, how a shader views it, CPU copy or GPU only, who uses it), a toolbar, the viewer and a **pixel context**.
+
+![Textures](../img/u10/grass_textures.png)
+
+**The viewer** zooms with the wheel **at the cursor** (the texel under it stays under it), pans with a drag, and from 2x up reads the nearest texel so texels are crisp. `+` and `-` zoom, `0` or `F` fit, `1` to `4` set 1x to 4x, `[` `]` change the mip, `,` `.` the layer (with the cursor over the viewer); the toolbar and the palette (`Texture: Fit in the view`, `Texture: Zoom to 1:1`, ...) do the same. The zoom is remembered per texture. The viewer draws:
 - 2D textures with a sampler (`Rgba8`, `Rgba16Float`, `R8`, ..);
 - 2D textures a sampler cannot filter (`R32Float`, `Rgba32Float`), with `textureLoad`; a single-channel format is drawn gray;
-- 2D **array** textures and **3D** textures, one **layer** or **slice** at a time (the number field next to `mip`).
+- 2D **array** textures and **3D** textures, one **layer** or **slice** at a time.
 
-Integer and depth formats, cube maps and 1D textures have no viewer ("no viewer: ..." says why), but the readout below still works.
+Integer and depth formats, cube maps and 1D textures have no viewer ("no viewer: ..." says why), but the readout still works.
 
-**Texel readout.** With the cursor over the image, or with the manual row (x, y, layer or slice, mip, **Read**), the panel shows the texel value:
-- an image with a CPU copy that tracks the GPU (loaded from a file, filled by code) is read from the CPU, immediately;
-- everything else is read **from the GPU**: render targets and storage textures (their CPU copy is only the initial fill), any `mip > 0`, images without CPU data, formats `Image::get_color_at` does not know. A one-thread compute pass `textureLoad`s the texel into a 16-byte buffer, which is mapped without blocking, so the value arrives 2-3 frames later (`reading from the GPU...` until then, `(GPU)` after). It needs `TEXTURE_BINDING` in the image's usage (a render target always has it) and not `COPY_SRC`; 2D, 2D array and 3D textures of float, integer and depth formats are supported. Only the channels the format has are shown (`R32Float` shows one value, integer formats show exact integers).
+**Channels** are chips: `R G B A` toggle (**Shift+click solos** one; solo of the only one on shows all again; `A` alone shows alpha in gray), `RGB` shows the colors with alpha ignored, `Lum` shows the luminance. **Checker** puts a checkerboard behind transparent texels (otherwise black) and **Tile** repeats the texture outside its edges. **Exposure** is a number field in EV; **Fit EV** brings the brightest texel of a float image with a CPU copy to 1. **Mip** is a segmented control (up to four levels) or a number field.
+
+**The pixel context** sits beside the image: the 5 by 5 neighborhood of the texel under the cursor magnified (a second viewer of the same texture, nearest-neighbor), the coordinates, the value of each channel in the format's own terms (floats with four decimals, integers as integers, and after a dot the byte of an 8-bit Unorm format), where the value came from (`CPU`, `GPU`, `reading…`) and **Copy**. A click on the image pins the texel (a second click lets go). The manual row (x, y, layer or slice, mip, **Read**) reads any texel, which is how a format with no viewer is read.
+
+**Texel readout.** With the cursor over the image, or with the manual row, the value comes from:
+- an image with a CPU copy that tracks the GPU (loaded from a file, filled by code): the CPU, immediately;
+- everything else, **from the GPU**: render targets and storage textures (their CPU copy is only the initial fill), any `mip > 0`, images without CPU data, formats `Image::get_color_at` does not know. A one-thread compute pass `textureLoad`s the texel into a 16-byte buffer, which is mapped without blocking, so the value arrives 2-3 frames later (`reading…` until then, `GPU` after). It needs `TEXTURE_BINDING` in the image's usage (a render target always has it) and not `COPY_SRC`; 2D, 2D array and 3D textures of float, integer and depth formats are supported. Only the channels the format has are shown.
 - When it cannot read the texel, the readout says why (out of range, no `TEXTURE_BINDING`, cube map, multisampled, ..) instead of failing.
 
-With A checked, alpha composites the color over a checkerboard: where alpha is 0 you only see the checkerboard. Uncheck A to ignore alpha and see opaque RGB.
+Every app with text has font atlas pages (Bevy's `FontAtlasSet`, 512×512 `Rgba8UnormSrgb`): white glyphs with coverage in alpha, the rest transparent, so in the viewer they are almost all checkerboard. That is why they are hidden by default and why the initially selected texture is the first 2D one that is not an atlas.
 
-Every app with text has font atlas pages (Bevy's `FontAtlasSet`, 512×512 `Rgba8UnormSrgb`). They appear in the list with "(font)". Such a page has white glyphs with coverage in alpha, and the rest is transparent. In the viewer it is almost all checkerboard, with tiny glyphs in a corner. That is why the initially selected texture is the first 2D one that is not an atlas.
-
-![Textures: the scene's offscreen image in grass](../img/phase-4/inspector_textures.jpg)
+Not built yet: **A/B compare** (a split divider or a difference mode between two textures) and a thumbnail column in the list (bead prism-az1.113).
 
 ### Nodes
 
@@ -558,11 +569,24 @@ BEVY_ASSET_ROOT=crates/bevy_prism PRISM_EXIT_AFTER=1500 PRISM_INSPECTOR_CHECK=1 
   cargo run -p bevy_prism --example vfx_inspector --features inspector
 ```
 
-### The pixel inspector (formerly the Debug bar)
+### The pixel inspector and the view modes
 
-The Debug bar is gone (U3): its view mode, NaN detector and "1st NaN" are in the status bar and the palette (section 1.1). The pixel inspector's summary (the number of fragments and, for the visible fragment, the material, the instance, `base_color`, `roughness` and `lit`) is the tooltip of the pixel in the status bar.
+The Debug bar is gone (U3): its view mode, NaN detector and "1st NaN" are in the status bar and the palette (section 1.1). A click on the scene selects a pixel (the report is a readback, 2-3 frames) and **the pixel card** opens near the click (U10):
 
-![Pixel](../img/phase-4/inspector_pixel.jpg)
+![The pixel card](../img/u10/grass_pixel_card.png)
+
+- the position, a **swatch** with the color the pixel was drawn with as **linear**, **sRGB** (hex) and **HSV**; the swatch is a **drag source**: drop it on a `ColorField` to copy the color;
+- the visible fragment's **depth** (reversed Z), final **normal**, **material** (name and id), **shader** (variant and pass), **instance and tag**, and **how many fragments** landed on the pixel and which one is visible. The entity is not in the record (the GPU knows the instance, not the entity; bead prism-az1.114);
+- a warning chip with the **fields that hold NaN or Inf** (`NaN or Inf in roughness`) and, with the detector on, how many fragments on screen do;
+- the **history**: the last eight pixels, newest first; a click on one selects it again.
+
+The card drags by its header, collapses (chevron) and closes (`x`); the next click on the scene opens it again. The summary of the pixel is also the tooltip of the pixel in the status bar.
+
+**The eyedropper.** The pipette next to a color field arms the eyedropper (a toast says so; `Esc` cancels): the next click on the scene selects its pixel and, when the report arrives, the field takes the fragment's final color and sends the same `ColorChange` as any edit (so a material's color is a `SetParam` and an undo step).
+
+**The legend.** While a view mode other than `Lit` is on (the status bar chip, `F5`, the palette), a card at the bottom left of the scene names the mode, says what a pixel shows and gives the **key**: a ramp with its scale (Roughness 0 mirror to 1 chalk; Overdraw 0 to 10 fragments; Complexity 32 KB blue to 256 KB red on a log2 scale) or swatches (Normals +X, +Y, +Z; NaN magenta; Material id). The text of each mode is `DebugView::legend()` in `prism_debug`.
+
+![The legend of Complexity](../img/u10/grass_legend_complexity.png)
 
 ## 3. Errors as toasts
 

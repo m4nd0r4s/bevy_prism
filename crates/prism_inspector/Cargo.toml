@@ -16,6 +16,8 @@ prism_shader.workspace = true
 prism_gpu.workspace = true
 prism_graph.workspace = true
 prism_compute.workspace = true
+# `InstancedMaterial`: the Materials card lists the instanced draws that use a material.
+prism_instances.workspace = true
 prism_material.workspace = true
 prism_particles.workspace = true
 prism_vfx.workspace = true
@@ -39,7 +41,6 @@ testing = ["dep:prism_test"]
 [dev-dependencies]
 prism_test.workspace = true
 prism_std.workspace = true
-prism_instances.workspace = true
 # The tests and the examples of this crate use the harness (`testing`): a dev-dependency on the
 # crate itself turns the feature on for them only.
 prism_inspector = { path = ".", features = ["testing"] }

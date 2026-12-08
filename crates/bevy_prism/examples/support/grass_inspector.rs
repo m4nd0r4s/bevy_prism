@@ -378,7 +378,11 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
         }
         185 => {
             let kinds: Vec<_> = {
-                let mut q = world.query::<&bevy_prism::inspector::widgets::TextureView>();
+                // The viewer, not the magnified neighborhood of the pixel context beside it.
+                let mut q = world.query_filtered::<
+                    &bevy_prism::inspector::widgets::TextureView,
+                    Without<bevy_prism::inspector::panels::textures::ContextViewer>,
+                >();
                 q.iter(world).map(|v| v.kind).collect()
             };
             world.resource_mut::<InspectorScript>().ok(
@@ -468,14 +472,8 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             });
             world.resource_mut::<InspectorScript>().ok(n == 0, format!("Errors: {n} errors"));
             // Pixel inspector on the grass (foreground).
-            let cam = {
-                let mut q = world.query_filtered::<(Entity, &Camera), With<ExampleCaptureCamera>>();
-                q.iter(world).next().map(|(e, c)| (e, c.physical_target_size()))
-            };
-            if let Some((camera, Some(size))) = cam {
-                let pos = UVec2::new(size.x / 2, size.y * 85 / 100);
-                world.write_message(InspectorCommand::SelectPixel { camera, pos });
-            }
+            // The click the scene gets: selects the pixel and opens the pixel card (U10).
+            shell_check::click_scene_pixel(world, 0.5, 0.85);
         }
         206..=250 => {
             let rec = world.get_resource::<DebugReports>().and_then(|r| r.pixel.clone());
@@ -578,6 +576,7 @@ pub fn run(world: &mut World, frame: u32, refs: &GrassRefs) {
             let shell = shell_check::result(world);
             let mut s = world.resource_mut::<InspectorScript>();
             s.notes.extend(shell.0);
+            s.notes.push(format!("the shell phase takes {} frames", shell_check::len()));
             s.failures.extend(shell.1);
             match pix {
                 Some((d, ctl)) => s.ok(

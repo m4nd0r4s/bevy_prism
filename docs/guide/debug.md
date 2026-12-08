@@ -95,6 +95,8 @@ fn show(reports: Res<DebugReports>) {
 
 The report arrives 2–3 frames after the request (it is a readback).
 
+In the inspector a click on the scene selects the pixel and opens the **pixel card** (depth, normal, material, variant, instance, linear/sRGB/HSV color, the NaN fields, a history of the last eight pixels, and a swatch to drag onto a color field); see [the inspector guide](inspector.md#the-pixel-inspector-and-the-view-modes). `card_data` turns a `PixelReport` into the card's text, so a tool of your own can show the same numbers.
+
 ## 4. Thread inspector
 
 ```rust
@@ -137,6 +139,8 @@ commands.insert_resource(DebugSettings { view: DebugView::Roughness, ..default()
 | `Overdraw` | additive, 0.1 per fragment, no depth test |
 | `NanInf` | magenta where there is NaN/Inf; everything else in gray |
 | `Complexity` (12) | color by the size of the variant's composed fragment WGSL: blue ≤ 32 KB, red ≥ 256 KB (log2 scale); dark gray until the measurement arrives |
+
+**Legends (U10).** Each mode but `Lit` has a legend: `DebugView::title()` is its name for people, `DebugView::legend()` returns a `Legend { title, summary, keys }` where a key is a `LegendKey::Ramp` (linear RGB stops with labeled ticks: the gray ramps of Roughness, Metallic, Occlusion, Alpha and Overdraw, and `heat()`, the jet ramp of Complexity, which is the WGSL ramp in Rust) or a `LegendKey::Swatch`. The inspector draws it as a card at the bottom left of the scene while the mode is on (the goldens `legend_<mode>` in `prism_inspector`); a tool of your own can draw the same key.
 
 `Complexity` measures in the main world: in this mode, each new `prism_material_*_main` pipeline has its fragment composed on the CPU with the variant's defs, and the size goes to `prism_debug::complexity`. `specialize` reads the table; a new measurement re-specializes the materials once, so the first frame in the mode comes out gray and the next one already colored. A typical material sits around 75 KB (cyan); libraries and large variants push toward yellow and red.
 

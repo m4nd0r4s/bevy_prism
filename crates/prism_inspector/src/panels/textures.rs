@@ -16,7 +16,7 @@
 //!   channel in the format's own terms (integers as integers, the 8-bit value of a Unorm format),
 //!   and where the value came from (`CPU`, `GPU`, `reading…`). A click pins the texel.
 //! - Formats with no viewer (integer, depth, cube maps) have the manual readout row (x, y, layer,
-//!   mip + Read). **A/B compare** is not built (bead prism-az1.119).
+//!   mip + Read). **A/B compare** is not built (bead prism-az1.113).
 //!
 //! The commands of the page (`textures.fit`, `textures.actual`, `textures.channel.*`, ...) write
 //! what the controls write ([`TexturesPanel`]), so the palette and the toolbar share one path.
