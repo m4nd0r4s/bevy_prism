@@ -94,6 +94,7 @@ fn reduced(theme: &Option<Res<PrismTheme>>) -> bool {
     theme.as_ref().is_some_and(|t| t.reduce_motion)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn on_press(
     ev: On<PointerPress>,
     mut canvases: Query<&mut NodeCanvas>,

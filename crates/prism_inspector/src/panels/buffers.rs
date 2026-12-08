@@ -549,6 +549,7 @@ fn row_text(data: &VirtualTableData, first: u64, row: u64) -> Option<String> {
 }
 
 /// `Cmd+C` over the Buffers page copies the selected row.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     ui: Res<InspectorUi>,

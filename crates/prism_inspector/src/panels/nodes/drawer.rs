@@ -773,10 +773,9 @@ fn on_problem_button(
     }
     if let Ok(ProblemFix(i)) = fixes.get(ev.entity)
         && let Some(p) = tools.problems.get(*i)
+        && let Some(f) = &p.fix
     {
-        if let Some(f) = &p.fix {
-            out.write(fix_command(f));
-        }
+        out.write(fix_command(f));
     }
 }
 
