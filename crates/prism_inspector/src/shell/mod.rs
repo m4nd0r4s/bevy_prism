@@ -35,6 +35,7 @@ pub mod build;
 pub mod commands;
 pub mod drawer;
 pub mod history;
+pub mod host_status;
 pub mod keys;
 pub mod notify;
 pub mod pages;
@@ -52,6 +53,7 @@ use bevy::prelude::*;
 
 use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
 use crate::theme::{DRAWER_HEIGHT, PrismTheme, UiPrefs, ZONE_WIDTH};
+pub use host_status::{HostStatus, StatusClick, StatusItem, StatusItemClicked, StatusTone};
 pub use registry::{
     BuildFn, Chord, Group, GroupSpec, HostPageBody, Page, PageRegistry, PageStatus, RegisterPage,
 };
@@ -334,6 +336,10 @@ pub struct ShellEntities {
     pub pill: Entity,
     /// The tab strip (a `TabList`).
     pub tabs: Entity,
+    /// The row that holds the tab strip and the overflow button.
+    pub tabs_row: Entity,
+    /// The overflow button ("..."), shown while some tab does not fit.
+    pub tabs_more: Entity,
     /// The sub-tab strip's row (hidden when the group has one page).
     pub sub_row: Entity,
     /// The sub-tab strip (a `TabList`).
@@ -377,6 +383,10 @@ pub enum ShellAction {
     Redo,
     /// A step of the History tab: how many steps stay applied.
     HistoryJump(usize),
+    /// The menu of the tabs that do not fit the strip.
+    TabOverflow,
+    /// A host's status item (by id).
+    HostItem(String),
 }
 
 /// A piece of chrome that does something when clicked (or on `Enter` and `Space`): one global
@@ -425,6 +435,14 @@ pub fn run_action(world: &mut World, action: ShellAction) {
         ShellAction::HistoryJump(n) => InspectorUiCommand::UndoTo(n),
         ShellAction::ViewModes => {
             status::open_view_menu(world);
+            return;
+        }
+        ShellAction::TabOverflow => {
+            strip::open_overflow_menu(world);
+            return;
+        }
+        ShellAction::HostItem(id) => {
+            host_status::clicked(world, &id);
             return;
         }
     };
@@ -548,6 +566,7 @@ pub(crate) fn build_plugin(app: &mut App) {
     // first whichever side got here first.
     app.init_resource::<PageRegistry>()
         .init_resource::<PageStatus>();
+    host_status::build(app);
     let prefs = app.world().get_resource::<UiPrefs>().cloned();
     let layout = prefs
         .as_ref()
@@ -586,6 +605,7 @@ pub(crate) fn build_plugin(app: &mut App) {
         .add_observer(strip::on_group_selected)
         .add_observer(strip::on_sub_selected)
         .add_observer(status::on_menu_chosen)
+        .add_observer(strip::on_overflow_chosen)
         .add_observer(popovers::on_setting_changed)
         .add_observer(popovers::on_setting_number)
         .add_observer(popovers::on_setting_bool)
@@ -613,9 +633,17 @@ pub(crate) fn build_plugin(app: &mut App) {
                 build::sync_layout,
                 build::apply_inset,
                 strip::sync,
+                strip::fit_tabs,
                 strip::sync_crumbs,
                 status::sync,
+                (
+                    host_status::sync_items,
+                    host_status::hover_items,
+                    host_status::spin,
+                )
+                    .chain(),
                 history::track,
+                history::track_host,
                 history::sync_buttons,
                 history::style_rows,
                 drawer::sync,

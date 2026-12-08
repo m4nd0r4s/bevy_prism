@@ -3,7 +3,9 @@
 //!
 //! The **scope follows the page**: Materials undoes the selected material, Particles the selected
 //! module asset, VFX the selected effect, Nodes the open graph; any other page has the global
-//! scope. Scopes never touch each other (§3.7). Everything goes through
+//! scope. A page of a host application can name a **host history** ([`Page::history`](super::Page::history)):
+//! its scope is then [`UndoScope::Host`], the stack is the host's and the shell only asks it
+//! (session U8t, prism-az1.118). Scopes never touch each other (§3.7). Everything goes through
 //! [`InspectorCommand::Undo`], `Redo` and `UndoTo`, so the keys, the palette, the buttons, the
 //! toasts and the tests share one path.
 
@@ -15,6 +17,7 @@ use prism_inspector_core::{
     GraphEditor, HistoryView, InspectorCommand, UndoScope, UndoStack, view_in,
 };
 
+use super::PageRegistry;
 use crate::panels::vfx::VfxSnapshot;
 use crate::panels::{InspectorUi, Panel};
 use crate::theme::{PrismTheme, token};
@@ -22,7 +25,16 @@ use crate::widgets::kit::Tooltip;
 use crate::widgets::kit::common::set;
 
 /// The scope of the page that is open.
-pub fn scope_of(ui: &InspectorUi, vfx: Option<&VfxSnapshot>, editor: &GraphEditor) -> UndoScope {
+pub fn scope_of(
+    ui: &InspectorUi,
+    vfx: Option<&VfxSnapshot>,
+    editor: &GraphEditor,
+    registry: Option<&PageRegistry>,
+) -> UndoScope {
+    // A page that names a host history is that history's, whatever group it is in.
+    if let Some(id) = registry.and_then(|r| r.history_of(ui.panel)) {
+        return UndoScope::Host(id.to_string());
+    }
     match ui.panel {
         Panel::Materials => ui.material.map(UndoScope::Material),
         Panel::Particles => ui.particle.map(UndoScope::Particle),
@@ -43,7 +55,12 @@ pub fn scope_now(world: &World) -> UndoScope {
         world.get_resource::<InspectorUi>(),
         world.get_resource::<GraphEditor>(),
     ) {
-        (Some(ui), Some(editor)) => scope_of(ui, world.get_resource::<VfxSnapshot>(), editor),
+        (Some(ui), Some(editor)) => scope_of(
+            ui,
+            world.get_resource::<VfxSnapshot>(),
+            editor,
+            world.get_resource::<PageRegistry>(),
+        ),
         _ => UndoScope::Global,
     }
 }
@@ -90,9 +107,13 @@ pub(crate) fn track(
     stack: Res<UndoStack>,
     server: Res<AssetServer>,
     model: Res<prism_inspector_core::InspectorModel>,
+    registry: Res<PageRegistry>,
     mut state: ResMut<HistoryState>,
 ) {
-    let scope = scope_of(&ui, vfx.as_deref(), &editor);
+    let scope = scope_of(&ui, vfx.as_deref(), &editor, Some(&registry));
+    if matches!(scope, UndoScope::Host(_)) {
+        return; // `track_host`: a host's history needs the world
+    }
     let view = view_in(Some(&stack), Some(&editor), &scope);
     let title = match &scope {
         UndoScope::Graph(p) => stem(p),
@@ -107,10 +128,31 @@ pub(crate) fn track(
                     .map(|m| m.name.clone())
             })
             .unwrap_or_else(|| scope.kind().to_string()),
+        UndoScope::Host(_) => scope.kind().to_string(),
         UndoScope::Global => "Everything else".to_string(),
     };
     if state.scope != scope || state.view != view || state.title != title {
         *state = HistoryState { scope, title, view };
+    }
+}
+
+/// [`track`] for a host's history: it asks the host's [`HostHistory`](prism_inspector_core::HostHistory)
+/// with the world, so it is a system of its own, and a step only when the page that is open names
+/// one.
+pub(crate) fn track_host(world: &mut World) {
+    let scope = scope_now(world);
+    let UndoScope::Host(id) = &scope else { return };
+    let Some(history) = world
+        .get_resource::<prism_inspector_core::HostHistories>()
+        .and_then(|h| h.get(id))
+    else {
+        return;
+    };
+    let view = history.view(world);
+    let title = history.title(world);
+    let state = world.resource::<HistoryState>();
+    if state.scope != scope || state.view != view || state.title != title {
+        *world.resource_mut::<HistoryState>() = HistoryState { scope, title, view };
     }
 }
 

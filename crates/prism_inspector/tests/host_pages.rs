@@ -18,10 +18,50 @@ use prism_inspector::shell::{
 use prism_inspector::testing::{TestId, UiConfig, UiDriver};
 use prism_inspector::theme::UiPrefs;
 use prism_inspector::{InspectorPlugin, InspectorUi, InspectorUiCommand, Panel};
+use prism_inspector_core::{HistoryView, HostHistory, RegisterHostHistory};
 
 const WINDOW: Vec2 = Vec2::new(1600.0, 900.0);
+const DOC: &str = "studio.doc";
 const HIERARCHY: Panel = Panel::new("studio.hierarchy");
 const CONSOLE: Panel = Panel::new("studio.console");
+
+/// The host's document: a stack of labels, a position, and a log of what the shell asked.
+#[derive(Resource, Default)]
+struct Doc {
+    labels: Vec<String>,
+    applied: usize,
+    log: Vec<String>,
+}
+
+struct DocHistory;
+
+impl HostHistory for DocHistory {
+    fn title(&self, w: &World) -> String {
+        format!("{} steps", w.resource::<Doc>().labels.len())
+    }
+    fn view(&self, w: &World) -> HistoryView {
+        let d = w.resource::<Doc>();
+        HistoryView {
+            labels: d.labels.clone(),
+            applied: d.applied,
+        }
+    }
+    fn undo(&self, w: &mut World) {
+        let mut d = w.resource_mut::<Doc>();
+        d.applied = d.applied.saturating_sub(1);
+        d.log.push("undo".into());
+    }
+    fn redo(&self, w: &mut World) {
+        let mut d = w.resource_mut::<Doc>();
+        d.applied = (d.applied + 1).min(d.labels.len());
+        d.log.push("redo".into());
+    }
+    fn jump_to(&self, w: &mut World, applied: usize) {
+        let mut d = w.resource_mut::<Doc>();
+        d.applied = applied.min(d.labels.len());
+        d.log.push(format!("jump {applied}"));
+    }
+}
 
 /// The inspector with a host group (`Studio`, one page), and a host page in Prism's Compute group.
 fn rig(name: &str, builds: Arc<AtomicUsize>) -> Option<UiDriver> {
@@ -33,10 +73,22 @@ fn rig(name: &str, builds: Arc<AtomicUsize>) -> Option<UiDriver> {
         },
         move |app| {
             // The host registers before the inspector exists: Prism's pages still come first.
-            app.register_group(GroupSpec::new("studio", "Studio", Icon::Tree))
+            app.init_resource::<Doc>()
+                .add_systems(
+                    Update,
+                    |mut clicked: MessageReader<prism_inspector::shell::StatusItemClicked>,
+                     mut doc: ResMut<Doc>| {
+                        for m in clicked.read() {
+                            doc.log.push(format!("clicked {}", m.id));
+                        }
+                    },
+                )
+                .register_host_history(DOC, DocHistory)
+                .register_group(GroupSpec::new("studio", "Studio", Icon::Tree))
                 .register_page(
                     Page::new("studio.hierarchy", "Hierarchy", Group::new("studio"))
                         .icon(Icon::Tree)
+                        .history(DOC)
                         .shortcut("Ctrl+Shift+H")
                         .body(move |world, body| {
                             builds.fetch_add(1, Ordering::Relaxed);
@@ -95,6 +147,10 @@ fn a_host_group_is_a_tab_after_prisms_six_and_opens_by_key_and_by_palette() {
         return;
     };
     open(&mut ui);
+    // (At a 520 px zone the seventh tab is behind the "…" button: a wider zone shows it.)
+    ui.world_mut()
+        .write_message(InspectorUiCommand::ZoneWidth(720.0));
+    ui.wait_frames(8);
     assert_eq!(
         tab_titles(&mut ui),
         [
@@ -387,4 +443,472 @@ fn the_materials_page_leaves_out_the_editors_own_materials() {
         "the game's material, not the editor's"
     );
     drop(game);
+}
+
+// ---- host status items (session U8t, prism-az1.118) ---------------------------------------------
+
+use prism_inspector::shell::host_status::HostSpinner;
+use prism_inspector::shell::{HostStatus, StatusItem, StatusTone};
+
+fn status_rig(name: &str) -> Option<UiDriver> {
+    let mut ui = rig(name, Arc::new(AtomicUsize::new(0)))?;
+    open(&mut ui);
+    Some(ui)
+}
+
+/// A host sets an item and it shows in the status bar's middle, updates in place, is a button when
+/// it has a click, and goes away on `remove`; the bar is never made again.
+#[test]
+fn a_host_status_item_shows_updates_clicks_and_goes_away() {
+    let Some(mut ui) = status_rig("host_status_item") else {
+        return;
+    };
+    let bar = ui.world().resource::<InspectorUi>().status_bar().unwrap();
+    ui.world_mut().resource_mut::<HostStatus>().set(
+        StatusItem::new("studio.build", "Build: 1 error")
+            .icon(Icon::Error)
+            .tone(StatusTone::Error)
+            .tooltip("Build", "The last build failed.")
+            .opens(HIERARCHY),
+    );
+    ui.wait_frames(4);
+    assert!(
+        ui.text("shell.status.host.studio.build")
+            .ends_with("Build: 1 error")
+    );
+    // In the middle zone: after the left items, before the errors on the right.
+    let item = ui.rect("shell.status.host.studio.build");
+    let errors = ui.rect("shell.status.errors");
+    let mode = ui.rect("shell.status.mode");
+    assert!(
+        mode.max.x < item.min.x && item.max.x < errors.min.x,
+        "{item:?}"
+    );
+    assert_eq!(item.height(), 24.0, "a 24 px target");
+    // It is a button with a tooltip and a pointer cursor.
+    ui.hover("shell.status.host.studio.build");
+    ui.wait_frames(2);
+    assert_eq!(ui.cursor(), Some(bevy::window::SystemCursorIcon::Pointer));
+
+    // An update changes the text and the tone in place: the same entity.
+    let e = ui.find("shell.status.host.studio.build");
+    ui.world_mut().resource_mut::<HostStatus>().set(
+        StatusItem::new("studio.build", "Build: 2 errors")
+            .icon(Icon::Error)
+            .tone(StatusTone::Error)
+            .tooltip("Build", "The last build failed.")
+            .opens(HIERARCHY),
+    );
+    ui.wait_frames(3);
+    assert!(
+        ui.text("shell.status.host.studio.build")
+            .ends_with("Build: 2 errors")
+    );
+    assert_eq!(ui.find("shell.status.host.studio.build"), e);
+
+    // A click writes the message and opens the page.
+    ui.click("shell.status.host.studio.build");
+    ui.wait_frames(8);
+    assert_eq!(ui.world().resource::<Doc>().log, ["clicked studio.build"]);
+    assert_eq!(panel(&ui), HIERARCHY);
+
+    // Gone.
+    ui.world_mut()
+        .resource_mut::<HostStatus>()
+        .remove("studio.build");
+    ui.wait_frames(3);
+    assert!(
+        ui.world().get_entity(e).is_err(),
+        "the item's entity is despawned"
+    );
+    assert_eq!(
+        ui.world().resource::<InspectorUi>().status_bar().unwrap(),
+        bar,
+        "the bar was not made again"
+    );
+}
+
+/// Items keep their `order`, a busy one spins (and asks for redraws), a still one does not, and
+/// setting the same item every frame writes nothing.
+#[test]
+fn host_status_items_are_ordered_busy_ones_spin_and_an_idle_set_is_free() {
+    use bevy::window::RequestRedraw;
+    let Some(mut ui) = status_rig("host_status_busy") else {
+        return;
+    };
+    {
+        let mut s = ui.world_mut().resource_mut::<HostStatus>();
+        s.set(StatusItem::new("b", "second").order(5));
+        s.set(
+            StatusItem::new("a", "Building… 40%")
+                .tone(StatusTone::Busy)
+                .order(1),
+        );
+        s.set(StatusItem::new("c", "third").order(5));
+    }
+    ui.wait_frames(4);
+    let (a, b, c) = (
+        ui.rect("shell.status.host.a"),
+        ui.rect("shell.status.host.b"),
+        ui.rect("shell.status.host.c"),
+    );
+    assert!(
+        a.max.x <= b.min.x && b.max.x <= c.min.x,
+        "ordered a, b, c: {a:?} {b:?} {c:?}"
+    );
+    // The busy item's icon turns, and the loop is asked to draw while it does.
+    let spinner = |ui: &mut UiDriver| {
+        let w = ui.world_mut();
+        let e = w
+            .query_filtered::<Entity, With<HostSpinner>>()
+            .iter(w)
+            .next();
+        e.map(|e| w.get::<UiTransform>(e).unwrap().rotation)
+    };
+    let first = spinner(&mut ui).expect("a spinner");
+    ui.wait_frames(5);
+    let later = spinner(&mut ui).expect("still a spinner");
+    assert_ne!(first, later, "it turns");
+    let redraws = {
+        let m = ui.world().resource::<Messages<RequestRedraw>>();
+        m.iter_current_update_messages().count()
+    };
+    assert!(redraws > 0, "a spinner asks the loop for frames");
+    // Not busy any more: no spinner, no redraw requests.
+    ui.world_mut()
+        .resource_mut::<HostStatus>()
+        .set(StatusItem::new("a", "Built").tone(StatusTone::Ok).order(1));
+    ui.wait_frames(4);
+    assert!(spinner(&mut ui).is_none());
+    ui.wait_frames(2);
+    let m = ui.world().resource::<Messages<RequestRedraw>>();
+    assert_eq!(m.iter_current_update_messages().count(), 0);
+
+    // An idle `set` of the same items every frame changes nothing: no new generation, and the
+    // item's text component is not touched.
+    let text = {
+        let w = ui.world_mut();
+        let e = w
+            .query::<(Entity, &Text)>()
+            .iter(w)
+            .find(|(_, t)| t.0 == "second")
+            .map(|(e, _)| e)
+            .unwrap();
+        e
+    };
+    let changed = |ui: &UiDriver| {
+        ui.world()
+            .entity(text)
+            .get_change_ticks::<Text>()
+            .unwrap()
+            .changed
+    };
+    let (generation, tick) = (
+        ui.world().resource::<HostStatus>().generation(),
+        changed(&ui),
+    );
+    for _ in 0..6 {
+        ui.world_mut()
+            .resource_mut::<HostStatus>()
+            .set(StatusItem::new("b", "second").order(5));
+        ui.wait_frames(1);
+    }
+    assert_eq!(ui.world().resource::<HostStatus>().generation(), generation);
+    assert_eq!(changed(&ui), tick, "an idle set writes nothing");
+}
+
+/// A host command by id runs from an item's click.
+#[test]
+fn a_host_status_item_can_run_a_palette_command() {
+    let Some(mut ui) = status_rig("host_status_command") else {
+        return;
+    };
+    ui.world_mut()
+        .resource_mut::<prism_inspector::shell::commands::CommandRegistry>()
+        .add(prism_inspector::shell::commands::Command::new(
+            "host.ping",
+            "Ping",
+            |w| w.resource_mut::<Doc>().log.push("ping".into()),
+        ));
+    ui.world_mut()
+        .resource_mut::<HostStatus>()
+        .set(StatusItem::new("p", "Ping").runs("host.ping"));
+    ui.wait_frames(4);
+    ui.click("shell.status.host.p");
+    ui.wait_frames(3);
+    assert_eq!(ui.world().resource::<Doc>().log, ["ping", "clicked p"]);
+}
+
+// ---- host undo ---------------------------------------------------------------------------------
+
+use prism_inspector::shell::DrawerTab;
+use prism_inspector::shell::history::HistoryState;
+use prism_inspector_core::UndoScope;
+
+/// `Cmd+Z` and `Cmd+Shift+Z` on a page that names a host history call the host's stack; the History
+/// tab lists the host's labels (newest first) and a click jumps; another page's scope is not the
+/// host's.
+#[test]
+fn cmd_z_on_a_host_page_calls_the_host_stack_and_the_history_tab_lists_it() {
+    let Some(mut ui) = status_rig("host_undo") else {
+        return;
+    };
+    {
+        let mut d = ui.world_mut().resource_mut::<Doc>();
+        d.labels = vec!["Set a".into(), "Set b".into(), "Insert c".into()];
+        d.applied = 3;
+    }
+    ui.world_mut()
+        .write_message(InspectorUiCommand::Show(HIERARCHY));
+    ui.wait_frames(10);
+    {
+        let h = ui.world().resource::<HistoryState>();
+        assert_eq!(h.scope, UndoScope::Host(DOC.into()));
+        assert_eq!(h.view.labels, ["Set a", "Set b", "Insert c"]);
+        assert_eq!(h.title, "3 steps");
+    }
+    let cmd = KeyCode::SuperLeft;
+    ui.key_with(KeyCode::KeyZ, &[cmd]);
+    ui.wait_frames(3);
+    assert_eq!(ui.world().resource::<Doc>().applied, 2);
+    assert_eq!(ui.world().resource::<HistoryState>().view.applied, 2);
+    ui.key_with(KeyCode::KeyZ, &[cmd, KeyCode::ShiftLeft]);
+    ui.wait_frames(3);
+    assert_eq!(ui.world().resource::<Doc>().applied, 3);
+    assert_eq!(ui.world().resource::<Doc>().log, ["undo", "redo"]);
+
+    // The History tab (Cmd+Alt+Z): the host's labels, a click jumps.
+    ui.key_with(KeyCode::KeyZ, &[cmd, KeyCode::AltLeft]);
+    ui.wait_frames(6);
+    assert_eq!(
+        ui.world()
+            .resource::<prism_inspector::shell::ShellLayout>()
+            .drawer_tab,
+        DrawerTab::History
+    );
+    for n in 0..=3 {
+        ui.find(&format!("shell.drawer.history.step.{n}"));
+    }
+    assert_eq!(
+        ui.text("shell.drawer.history.scope"),
+        "Document · 3 steps",
+        "the header names the host's title"
+    );
+    ui.click("shell.drawer.history.step.1");
+    ui.wait_frames(6);
+    assert_eq!(ui.world().resource::<Doc>().applied, 1);
+    assert_eq!(
+        ui.world().resource::<Doc>().log.last().unwrap(),
+        "jump 1",
+        "one jump, not three undos"
+    );
+
+    // The undo button of the header is the host's too (the palette's `Undo` command).
+    assert!(
+        prism_inspector::shell::commands::resolve(ui.world_mut())
+            .iter()
+            .any(|c| c.id == "edit.undo")
+    );
+
+    // On a page that names no history the scope is Prism's, and the host's stack is not touched.
+    ui.key_with(KeyCode::Digit1, &[KeyCode::ControlLeft]);
+    ui.wait_frames(8);
+    assert!(!matches!(
+        ui.world().resource::<HistoryState>().scope,
+        UndoScope::Host(_)
+    ));
+    let before = ui.world().resource::<Doc>().log.len();
+    ui.key_with(KeyCode::KeyZ, &[cmd]);
+    ui.wait_frames(3);
+    assert_eq!(ui.world().resource::<Doc>().log.len(), before);
+}
+
+// ---- tab overflow ------------------------------------------------------------------------------
+
+use prism_inspector::shell::strip::{TabOverflow, tabs_that_fit};
+use prism_inspector::testing::layout;
+
+const EXTRA: [(&str, &str); 2] = [("host.assets", "Assets"), ("host.build", "Build")];
+
+/// The inspector with the Studio group and `extra` more groups (7, 8 or 9 tabs), at a 520 px zone.
+fn overflow_rig(name: &str, extra: usize) -> Option<UiDriver> {
+    let mut ui = UiDriver::new(
+        name,
+        UiConfig {
+            size: Vec2::new(1200.0, 800.0),
+            ..default()
+        },
+        move |app| {
+            app.register_group(GroupSpec::new("studio", "Studio", Icon::Tree))
+                .register_page(Page::new(
+                    "studio.hierarchy",
+                    "Hierarchy",
+                    Group::new("studio"),
+                ));
+            for (id, title) in EXTRA.iter().take(extra) {
+                app.register_group(GroupSpec::new(id, *title, Icon::Cube))
+                    .register_page(Page::new(id, *title, Group::new(id)));
+            }
+            app.add_plugins(InspectorPlugin);
+        },
+    )?;
+    open(&mut ui);
+    ui.world_mut()
+        .write_message(InspectorUiCommand::ZoneWidth(520.0));
+    ui.wait_frames(10);
+    Some(ui)
+}
+
+fn tab_rect(ui: &mut UiDriver, g: &str) -> Rect {
+    ui.rect(&format!("shell.tab.{}", g.to_ascii_lowercase()))
+}
+
+/// The tabs the strip shows now, in order.
+fn visible_tabs(ui: &mut UiDriver) -> Vec<String> {
+    let w = ui.world_mut();
+    let tabs = w.resource::<InspectorUi>().tabs().unwrap();
+    let kids: Vec<Entity> = w.get::<Children>(tabs).unwrap().iter().collect();
+    kids.into_iter()
+        .filter(|t| {
+            w.get::<ShellTab>(*t).is_some() && w.get::<Visibility>(*t) != Some(&Visibility::Hidden)
+        })
+        .filter_map(|t| w.get::<ShellTab>(t).map(|s| s.0.id().to_string()))
+        .collect()
+}
+
+#[test]
+fn the_fit_rule_keeps_the_active_tab_and_the_order() {
+    let w = [80.0; 7];
+    assert_eq!(tabs_that_fit(&w, 0, 600.0), vec![true; 7], "all fit");
+    // 520 px: the button takes 28, five tabs fit.
+    let s = tabs_that_fit(&w, 0, 520.0);
+    assert_eq!(s.iter().filter(|x| **x).count(), 6);
+    assert!(s[0] && !s[6]);
+    // The active tab is always among them, the rest from the left.
+    let s = tabs_that_fit(&w, 6, 520.0);
+    assert!(s[6]);
+    assert_eq!(s.iter().filter(|x| **x).count(), 6);
+    assert_eq!(&s[..5], &[true; 5]);
+    // Nothing fits but the active one.
+    let s = tabs_that_fit(&w, 3, 120.0);
+    assert_eq!(s, vec![false, false, false, true, false, false, false]);
+}
+
+/// With the Studio group the strip has seven tabs; at 520 px none is shown clipped ("Stud"):
+/// what does not fit is behind the "…" button, the active tab always shows, and the walker finds
+/// no clipped label.
+#[test]
+fn at_520_px_with_seven_tabs_none_is_clipped_and_the_active_one_always_shows() {
+    let Some(mut ui) = overflow_rig("tab_overflow_7", 0) else {
+        return;
+    };
+    let root = ui.world().resource::<InspectorUi>().root().unwrap();
+    let violations: Vec<String> = layout::check(ui.world_mut(), root, 24.0)
+        .into_iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert!(violations.is_empty(), "{violations:#?}");
+    let strip = ui.rect("shell.tabs");
+    // Every tab that shows is inside the strip, whole.
+    for g in visible_tabs(&mut ui) {
+        let r = tab_rect(&mut ui, &g);
+        assert!(
+            r.min.x >= strip.min.x - 0.5 && r.max.x <= strip.max.x + 0.5,
+            "{g}: {r:?} in {strip:?}"
+        );
+    }
+    // Go to every group by key: its tab shows each time.
+    for n in 1..=7u8 {
+        let key = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+        ][n as usize - 1];
+        ui.key_with(key, &[KeyCode::ControlLeft]);
+        ui.wait_frames(8);
+        let active = {
+            let w = ui.world();
+            let reg = w.resource::<PageRegistry>();
+            reg.group_of(w.resource::<InspectorUi>().panel)
+                .id()
+                .to_string()
+        };
+        assert!(
+            visible_tabs(&mut ui).contains(&active),
+            "Ctrl+{n}: the tab of {active} shows: {:?}",
+            visible_tabs(&mut ui)
+        );
+        let root = ui.world().resource::<InspectorUi>().root().unwrap();
+        let v: Vec<String> = layout::check(ui.world_mut(), root, 24.0)
+            .into_iter()
+            .map(|v| v.to_string())
+            .collect();
+        assert!(v.is_empty(), "Ctrl+{n}: {v:#?}");
+    }
+}
+
+#[test]
+fn the_overflow_menu_lists_the_hidden_tabs_and_opens_one() {
+    let Some(mut ui) = overflow_rig("tab_overflow_menu", 2) else {
+        return;
+    };
+    let hidden = {
+        let e = ui.find("shell.tabs.more");
+        ui.world().get::<TabOverflow>(e).unwrap().hidden.clone()
+    };
+    assert!(
+        hidden.len() >= 2,
+        "nine tabs at 520 px do not all fit: {hidden:?}"
+    );
+    assert_eq!(
+        hidden.last().map(|g| g.id()),
+        Some("host.build"),
+        "the last ones go first"
+    );
+    // The button shows; a hidden tab does not.
+    assert!(ui.rect("shell.tabs.more").width() > 0.0);
+    // Click it: a menu with an entry per hidden tab; choosing one opens that group.
+    ui.click("shell.tabs.more");
+    ui.wait_frames(4);
+    ui.click("menu.tab:host.build");
+    ui.wait_until("the group", 60, |w| {
+        w.resource::<InspectorUi>().panel == Panel::new("host.build")
+    });
+    ui.wait_frames(8);
+    assert!(visible_tabs(&mut ui).contains(&"host.build".to_string()));
+    let root = ui.world().resource::<InspectorUi>().root().unwrap();
+    assert!(layout::check(ui.world_mut(), root, 24.0).is_empty());
+}
+
+/// The look: seven and nine tabs at 520 px (the golden crops include the "…").
+#[test]
+fn the_tab_overflow_goldens() {
+    use prism_test::Tolerance;
+    let tol = Tolerance::MaxDiff { max: 28, mean: 0.6 };
+    // Seven tabs with the first active, nine with the last one active (it takes the place of the
+    // tabs that give way: the active tab always shows).
+    for (extra, name, page) in [
+        (0, "shell_tabs_overflow_7", Panel::Materials),
+        (2, "shell_tabs_overflow_9", Panel::new("host.build")),
+    ] {
+        let Some(mut ui) = overflow_rig(name, extra) else {
+            return;
+        };
+        ui.world_mut().write_message(InspectorUiCommand::Show(page));
+        ui.wait_frames(8);
+        ui.golden(
+            name,
+            prism_inspector::testing::Crop::Rect(Rect::new(
+                1200.0 - 520.0,
+                0.0,
+                1200.0,
+                3.0 + 40.0 + 38.0,
+            )),
+            tol,
+        );
+    }
 }

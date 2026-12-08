@@ -962,9 +962,13 @@ pub mod layout {
     }
 
     fn shown(world: &World, e: Entity) -> bool {
+        // (A node that is `Visibility::Hidden` draws nothing: a tab that did not fit the strip.)
         world
-            .get::<Node>(e)
-            .is_some_and(|n| n.display != Display::None)
+            .get::<Visibility>(e)
+            .is_none_or(|v| *v != Visibility::Hidden)
+            && world
+                .get::<Node>(e)
+                .is_some_and(|n| n.display != Display::None)
             && world
                 .get::<ComputedNode>(e)
                 .is_some_and(|c| c.size().x > 0.0 && c.size().y > 0.0)

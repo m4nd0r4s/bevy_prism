@@ -46,6 +46,7 @@ pub struct StatusItems {
     unsaved_text: Entity,
     gpu: Entity,
     gpu_text: Entity,
+    host_items: Entity,
     errors: Entity,
     errors_icon: Entity,
     errors_text: Entity,
@@ -54,6 +55,13 @@ pub struct StatusItems {
     bell: Entity,
     bell_dot: Entity,
     gear: Entity,
+}
+
+impl StatusItems {
+    /// The container of the host's items (the middle zone).
+    pub(crate) fn host_items(&self) -> Entity {
+        self.host_items
+    }
 }
 
 /// A status item: a row of an icon and a text, 24 px tall (the bar's height is the hit target).
@@ -303,6 +311,22 @@ pub fn spawn(c: &mut Commands, theme: &PrismTheme) -> Entity {
         },
         Tooltip::new("GPU time").body("The sum of the compute jobs' last GPU times."),
     ));
+    // The host's items (session U8t): a row of its own, empty and hidden until a host sets one.
+    let host_items = c
+        .spawn((
+            Node {
+                display: Display::None,
+                height: Val::Px(STATUS_H),
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            inert(),
+            ChildOf(bar),
+            Name::new("host status items"),
+        ))
+        .id();
     c.spawn((
         Node {
             flex_grow: 1.0,
@@ -410,6 +434,7 @@ pub fn spawn(c: &mut Commands, theme: &PrismTheme) -> Entity {
         unsaved_text,
         gpu,
         gpu_text,
+        host_items,
         errors,
         errors_icon,
         errors_text,

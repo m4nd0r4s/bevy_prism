@@ -319,6 +319,8 @@ pub struct Page {
     pub(crate) empty: Option<EmptyText>,
     /// Runs once the page is ready (Prism's pages that attach a canvas).
     pub(crate) on_ready: Option<fn(&mut World)>,
+    /// The host history `Cmd+Z` and the History tab use while the page is open.
+    pub(crate) history: Option<&'static str>,
 }
 
 impl Page {
@@ -336,7 +338,17 @@ impl Page {
             body: PageBody::Custom(Arc::new(|_, _| {})),
             empty: None,
             on_ready: None,
+            history: None,
         }
+    }
+
+    /// The page's documents have undo history the host owns: `Cmd+Z`, `Cmd+Shift+Z`, the History
+    /// tab and the undo and redo buttons use the [`HostHistory`](prism_inspector_core::HostHistory)
+    /// registered under `id` (`App::register_host_history`) while the page is open. Which of the
+    /// host's stacks it is (the focused document) is the history's own business.
+    pub fn history(mut self, id: &'static str) -> Self {
+        self.history = Some(id);
+        self
     }
 
     /// The label in the sub-tab strip when the group has siblings (default: the title).
@@ -435,6 +447,11 @@ impl PageRegistry {
             Some(slot) => *slot = p,
             None => self.pages.push(p),
         }
+    }
+
+    /// The id of the host history a page uses for undo ([`Page::history`]).
+    pub fn history_of(&self, p: Panel) -> Option<&'static str> {
+        self.spec(p).and_then(|page| page.history)
     }
 
     /// The pages that have a key of their own, with the key.

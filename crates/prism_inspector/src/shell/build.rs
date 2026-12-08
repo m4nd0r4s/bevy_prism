@@ -357,7 +357,9 @@ fn build_tree(
     ));
 
     // ---- the tab strip ---------------------------------------------------------------------
-    let tabs = c
+    // A row (the border and the padding) of the tab list, which clips what does not fit, and the
+    // overflow button; `strip::fit_tabs` hides the tabs that do not fit and lists them there.
+    let tabs_row = c
         .spawn((
             Node {
                 height: Val::Px(TABS_H),
@@ -368,16 +370,34 @@ fn build_tree(
                 ..default()
             },
             BorderColor::all(theme.color(token::BORDER_SUBTLE)),
+            ChildOf(zone),
+            Name::new("tab strip row"),
+        ))
+        .id();
+    let tabs = c
+        .spawn((
+            Node {
+                flex_grow: 1.0,
+                flex_basis: Val::Px(0.0),
+                min_width: Val::Px(0.0),
+                align_items: AlignItems::Stretch,
+                overflow: Overflow {
+                    x: OverflowAxis::Clip,
+                    y: OverflowAxis::Visible,
+                },
+                ..default()
+            },
             TabList::default(),
             SelectedTab(None),
             tid("shell.tabs"),
-            ChildOf(zone),
+            ChildOf(tabs_row),
             Name::new("tab strip"),
         ))
         .id();
     for g in registry.groups() {
         strip::spawn_group_tab(c, theme, registry, tabs, g);
     }
+    let tabs_more = strip::spawn_overflow_button(c, theme, tabs_row);
 
     // ---- sub-tabs ---------------------------------------------------------------------------
     let sub_row = c
@@ -489,6 +509,8 @@ fn build_tree(
         crumbs,
         pill,
         tabs,
+        tabs_row,
+        tabs_more,
         sub_row,
         sub_tabs,
         host,

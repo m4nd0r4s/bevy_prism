@@ -27,8 +27,10 @@ use crate::panels::particles::{ParticleDirty, ParticleSnapshot};
 use crate::panels::vfx::VfxSnapshot;
 use crate::panels::{InspectorUi, InspectorUiCommand, Panel};
 use crate::theme::{PrismTheme, TextRole, token};
-use crate::widgets::kit::Tooltip;
-use crate::widgets::kit::common::{inert, set, tid};
+use crate::widgets::kit::common::{focusable, inert, set, tid};
+use crate::widgets::kit::{
+    MenuChosen, MenuEntry, MenuItem, MenuOrigin, MenuSpec, Tooltip, open_menu,
+};
 
 /// A group's tab.
 #[derive(Component, Clone, Copy, Debug)]
@@ -385,6 +387,276 @@ pub fn spawn_group_tab(
         underline,
     });
     tab
+}
+
+/// The overflow button at the strip's end: what it lists (the groups whose tab is hidden now).
+#[derive(Component, Clone, Debug, Default)]
+pub struct TabOverflow {
+    /// The groups that do not fit, in tab order.
+    pub hidden: Vec<Group>,
+    /// The dot that says a hidden tab has a badge.
+    pub dot: Option<Entity>,
+}
+
+/// The overflow button's width (and so what the strip gives up when it shows).
+const MORE_W: f32 = 28.0;
+
+/// Spawns the overflow button (hidden until a tab does not fit).
+pub fn spawn_overflow_button(c: &mut Commands, theme: &PrismTheme, row: Entity) -> Entity {
+    let b = c
+        .spawn((
+            Node {
+                display: Display::None,
+                width: Val::Px(MORE_W),
+                margin: UiRect::vertical(Val::Px(3.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                flex_shrink: 0.0,
+                border_radius: BorderRadius::all(Val::Px(5.0)),
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            ShellButton(ShellAction::TabOverflow),
+            focusable(),
+            EntityCursor::System(SystemCursorIcon::Pointer),
+            Tooltip::new("More tabs").body("The tabs that do not fit the strip."),
+            tid("shell.tabs.more"),
+            ChildOf(row),
+            Name::new("tab overflow"),
+        ))
+        .id();
+    // (The font has no "»": the three-dot icon says the same.)
+    c.spawn((
+        icon_text(theme, Icon::More, 14.0, theme.color(token::TEXT_SECONDARY)),
+        ChildOf(b),
+    ));
+    let dot = c
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(4.0),
+                top: Val::Px(4.0),
+                width: Val::Px(6.0),
+                height: Val::Px(6.0),
+                display: Display::None,
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            BackgroundColor(theme.color(token::STATUS_ERROR)),
+            inert(),
+            ChildOf(b),
+        ))
+        .id();
+    c.entity(b).insert(TabOverflow {
+        hidden: Vec::new(),
+        dot: Some(dot),
+    });
+    b
+}
+
+/// Which of `widths` (the natural widths of the tabs, in order) show in a strip `avail` wide, with
+/// the tab `active` always among them: everything if it all fits, otherwise what fits beside the
+/// overflow button (the active tab first, then the others from the left, stopping at the first
+/// that does not fit so the strip stays in order).
+pub fn tabs_that_fit(widths: &[f32], active: usize, avail: f32) -> Vec<bool> {
+    let total: f32 = widths.iter().sum();
+    if total <= avail + 0.5 {
+        return vec![true; widths.len()];
+    }
+    let budget = avail - MORE_W;
+    let mut show = vec![false; widths.len()];
+    let mut used = 0.0;
+    if let Some(w) = widths.get(active)
+        && *w <= budget
+    {
+        show[active] = true;
+        used = *w;
+    }
+    for (i, w) in widths.iter().enumerate() {
+        if i == active {
+            continue;
+        }
+        if used + w > budget {
+            break;
+        }
+        show[i] = true;
+        used += w;
+    }
+    show
+}
+
+/// Hides the tabs that do not fit the strip (taken out of the flow and invisible, but still laid
+/// out, so their width is known when they fit again) and shows the overflow button with them. The
+/// active tab is always one that shows. Reads the last frame's layout, so a resize settles in a
+/// frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_tabs(
+    data: ShellData,
+    registry: Res<PageRegistry>,
+    theme: Res<PrismTheme>,
+    tabs: Query<(Entity, &ShellTab, &ComputedNode)>,
+    rows: Query<&ComputedNode>,
+    mut nodes: Query<&mut Node>,
+    mut vis: Query<&mut Visibility>,
+    mut more: Query<&mut TabOverflow>,
+    mut fills: Query<&mut BackgroundColor>,
+    mut commands: Commands,
+) {
+    let Some(e) = data.ui.ui else { return };
+    let (Ok(row), Ok(mut more_state)) = (rows.get(e.tabs_row), more.get_mut(e.tabs_more)) else {
+        return;
+    };
+    // The strip's own width: the row without its padding (physical px to logical).
+    let avail = row.content_box().width() * row.inverse_scale_factor();
+    let mut list: Vec<(Entity, Group, f32)> = tabs
+        .iter()
+        .map(|(t, s, c)| (t, s.0, c.size().x * c.inverse_scale_factor()))
+        .collect();
+    let order: Vec<Group> = registry.groups().collect();
+    list.sort_by_key(|(_, g, _)| order.iter().position(|x| x == g));
+    if avail <= 0.0 || list.is_empty() || list.iter().any(|(_, _, w)| *w <= 0.0) {
+        return; // not laid out yet
+    }
+    let active = registry.group_of(data.ui.panel);
+    let active_at = list.iter().position(|(_, g, _)| *g == active).unwrap_or(0);
+    let widths: Vec<f32> = list.iter().map(|(_, _, w)| *w).collect();
+    let show = tabs_that_fit(&widths, active_at, avail);
+
+    let mut hidden = Vec::new();
+    for ((tab, g, _), shown) in list.iter().zip(&show) {
+        if !*shown {
+            hidden.push(*g);
+        }
+        let Ok(mut n) = nodes.get_mut(*tab) else {
+            continue;
+        };
+        let was_hidden = n.position_type == PositionType::Absolute;
+        if was_hidden == !*shown {
+            continue; // nothing changed: an idle strip writes nothing
+        }
+        n.position_type = if *shown {
+            PositionType::Relative
+        } else {
+            PositionType::Absolute
+        };
+        if let Ok(mut v) = vis.get_mut(*tab) {
+            *v = if *shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+        }
+        if *shown {
+            commands.entity(*tab).try_remove::<Pickable>();
+        } else {
+            commands.entity(*tab).try_insert(Pickable::IGNORE);
+        }
+    }
+    // The button, and a dot on it when a hidden tab has a badge.
+    if let Ok(mut n) = nodes.get_mut(e.tabs_more) {
+        set(
+            &mut n.display,
+            if hidden.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            },
+        );
+    }
+    let refs = data.refs();
+    let worst = hidden
+        .iter()
+        .map(|g| refs.badge(*g))
+        .filter(|b| *b != Badge::None)
+        .max_by_key(|b| match b {
+            Badge::Count(_, true) => 3,
+            Badge::Count(_, false) => 2,
+            _ => 1,
+        });
+    if let Some(dot) = more_state.dot {
+        if let Ok(mut n) = nodes.get_mut(dot) {
+            set(
+                &mut n.display,
+                if worst.is_some() {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
+            );
+        }
+        if let Some(b) = &worst
+            && let Ok(mut bg) = fills.get_mut(dot)
+        {
+            let t = match b {
+                Badge::Count(_, true) => token::STATUS_ERROR,
+                Badge::Count(_, false) => token::STATUS_WARNING,
+                Badge::Dot(t) => t.clone(),
+                Badge::None => token::STATUS_ERROR,
+            };
+            set(&mut bg.0, theme.color(t));
+        }
+    }
+    if more_state.hidden != hidden {
+        more_state.hidden = hidden;
+    }
+}
+
+/// Opens the menu of the tabs that do not fit, under the overflow button.
+pub fn open_overflow_menu(world: &mut World) {
+    let Some(button) = world.resource::<InspectorUi>().shell().map(|s| s.tabs_more) else {
+        return;
+    };
+    let Some(hidden) = world.get::<TabOverflow>(button).map(|m| m.hidden.clone()) else {
+        return;
+    };
+    if hidden.is_empty() {
+        return;
+    }
+    let items: Vec<MenuItem> = {
+        let registry = world.resource::<PageRegistry>();
+        let active = registry.group_of(world.resource::<InspectorUi>().panel);
+        hidden
+            .iter()
+            .map(|g| {
+                let mut m = MenuEntry::new(format!("tab:{}", g.id()), registry.group_title(*g))
+                    .icon(registry.group_icon(*g))
+                    .checked(*g == active);
+                if let Some(k) = registry.group_shortcut(*g) {
+                    m = m.shortcut(super::commands::display_shortcut(&k));
+                }
+                MenuItem::Entry(m)
+            })
+            .collect()
+    };
+    let rect = world
+        .get::<ComputedNode>(button)
+        .zip(world.get::<UiGlobalTransform>(button))
+        .map(|(c, t)| crate::widgets::kit::tooltip::screen_rect(c, t))
+        .unwrap_or_default();
+    open_menu(
+        world,
+        button,
+        MenuSpec {
+            items: std::sync::Arc::new(items),
+            search: false,
+        },
+        MenuOrigin::Below(rect),
+        None,
+    );
+}
+
+/// An entry of the overflow menu was chosen: open that group.
+pub(crate) fn on_overflow_chosen(
+    ev: On<MenuChosen>,
+    registry: Res<PageRegistry>,
+    mut out: MessageWriter<InspectorUiCommand>,
+) {
+    let Some(id) = ev.id.strip_prefix("tab:") else {
+        return;
+    };
+    if let Some(g) = registry.groups().find(|g| g.id() == id) {
+        out.write(InspectorUiCommand::ShowGroup(g));
+    }
 }
 
 /// Spawns slot `slot` of the sub-tab strip.
