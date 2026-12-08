@@ -1384,7 +1384,7 @@ pub(crate) fn sync(
     let find = |e: Entity| model.jobs.iter().find(|j| j.entity == e);
     for (l, mut t) in &mut texts {
         // The numbers refresh eight times a second (the first fill is at once).
-        if !t.0.is_empty() && model.frame % 8 != 0 {
+        if !t.0.is_empty() && !model.frame.is_multiple_of(8) {
             continue;
         }
         let Some(j) = find(l.1) else { continue };
@@ -1413,7 +1413,7 @@ pub(crate) fn sync(
     }
     for (chart, mut plot) in &mut plots {
         // The chart moves fifteen times a second (the first fill is at once).
-        if !plot.samples.is_empty() && model.frame % 4 != 0 {
+        if !plot.samples.is_empty() && !model.frame.is_multiple_of(4) {
             continue;
         }
         let Some(j) = find(chart.0) else { continue };
