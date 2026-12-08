@@ -57,7 +57,13 @@ fn report(camera: Entity, pos: UVec2, material: &str, out: Vec4) -> PixelReport 
     }
 }
 
+/// The report the rig keeps in `DebugReports`, every frame: with the `debug` feature the real
+/// readback would overwrite a report that was only set once.
+#[derive(Resource, Default)]
+struct Injected(Option<PixelReport>);
+
 fn set_report(ui: &mut UiDriver, r: PixelReport) {
+    ui.world_mut().resource_mut::<Injected>().0 = Some(r.clone());
     ui.world_mut().resource_mut::<DebugReports>().pixel = Some(r);
 }
 
@@ -90,6 +96,24 @@ fn rig(name: &str) -> Option<UiDriver> {
     open_on(&mut ui, Panel::Materials);
     ui.world_mut().init_resource::<Changes>();
     ui.world_mut().init_resource::<Selected>();
+    ui.world_mut().init_resource::<Injected>();
+    ui.gpu().app().add_systems(
+        PreUpdate,
+        |inj: Res<Injected>, mut r: ResMut<DebugReports>| {
+            if let Some(p) = &inj.0 {
+                r.pixel = Some(p.clone());
+            }
+        },
+    );
+    ui.gpu().app().add_systems(
+        Update,
+        (|inj: Res<Injected>, mut r: ResMut<DebugReports>| {
+            if let Some(p) = &inj.0 {
+                r.pixel = Some(p.clone());
+            }
+        })
+        .before(prism_inspector::shell::UiSpan::Systems),
+    );
     ui.gpu().app().add_systems(
         Update,
         |mut r: MessageReader<prism_inspector_core::InspectorCommand>, mut s: ResMut<Selected>| {
@@ -285,7 +309,14 @@ fn the_card_shows_the_pixel_and_keeps_a_history() {
         report(cam, UVec2::new(7, 7), "rock", Vec4::new(0.9, 0.7, 0.1, 1.0)),
     );
     click_scene(&mut ui, cam, UVec2::new(7, 7), Vec2::new(200.0, 140.0));
-    ui.wait_frames(4);
+    // The card has the new pixel's color (the swatch's source) before the drag starts.
+    ui.wait_until("the card shows 7, 7", 120, |w| {
+        w.resource::<PixelCardState>()
+            .data
+            .as_ref()
+            .is_some_and(|d| d.pos == "7, 7")
+    });
+    ui.wait_frames(6);
     let (from, to) = (
         ui.rect("pixel.swatch").center(),
         ui.rect("target.hex").center(),

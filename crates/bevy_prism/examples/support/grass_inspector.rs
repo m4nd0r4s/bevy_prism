@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_prism::debug::DebugReports;
-use bevy_prism::example::{ExampleCaptureCamera, ExampleCaptures};
+use bevy_prism::example::ExampleCaptures;
 use bevy_prism::inspector::panels::materials::{Part, param_widget};
 use bevy_prism::inspector::widgets::ColorChange;
 use bevy_prism::inspector::widgets::kit::Toasts;
