@@ -17,10 +17,12 @@ pub mod compute;
 pub mod errors;
 pub mod fields;
 pub mod graph;
+pub mod legend;
 pub mod materials;
 pub mod nodes;
 pub mod particles;
 pub mod pixel;
+pub mod pixel_card;
 pub mod save_as;
 pub mod textures;
 pub mod vfx;
@@ -505,6 +507,8 @@ pub(crate) fn build(app: &mut App) {
                 .before(prism_inspector_core::InspectorSystems::Commands),
         );
     pixel::build(app);
+    legend::build(app);
+    pixel_card::build(app);
     nodes::build(app);
     textures::build(app);
     particles::build(app);

@@ -48,7 +48,7 @@ use prism_shader::{GeneratedModulesAppExt, ShaderDefVal};
 
 pub use pixel::{PixelRecord, PixelReport, RecordPass, SurfaceInputValues, SurfaceValues};
 pub use thread::{ThreadBinding, ThreadReport};
-pub use view_modes::{DebugView, NanReport};
+pub use view_modes::{DebugView, Legend, LegendKey, NanReport, heat};
 pub use watch::{DebugWatch, WatchValue};
 
 /// `true` with the `debug` feature.

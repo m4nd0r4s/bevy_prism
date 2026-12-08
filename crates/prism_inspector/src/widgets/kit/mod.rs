@@ -39,7 +39,7 @@ use bevy::prelude::*;
 pub use button::{ButtonKind, KitButton, spawn_button};
 pub use chip::{Chip, ChipButton, ChipTone, spawn_chip, spawn_chip_button};
 pub use choice::{EnumField, EnumSpec, open_dropdown, spawn_enum_field};
-pub use color::{ColorField, EyedropperRequested, spawn_color_field};
+pub use color::{ColorDragSource, ColorField, EyedropperRequested, spawn_color_field};
 pub use common::{FieldError, KitClipboard, Look, Modified, ResetValue};
 pub use details::{
     CategorySpec, DetailsPanel, DetailsSpec, Filter, RowKey, RowSpec, spawn_details_panel,

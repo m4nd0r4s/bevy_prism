@@ -43,7 +43,9 @@ fn click_to_select(
     cameras: Query<(Entity, &Camera, &RenderTarget), With<Camera3d>>,
     ui: Res<InspectorUi>,
     picker: Option<Res<super::vfx::VfxPanelState>>,
+    scale: Res<UiScale>,
     mut out: MessageWriter<InspectorCommand>,
+    mut clicked: MessageWriter<super::pixel_card::ScenePixelClicked>,
 ) {
     if !ui.open || !mouse.is_some_and(|m| m.just_pressed(MouseButton::Left)) {
         return;
@@ -72,6 +74,11 @@ fn click_to_select(
         let vp = cam.physical_viewport_rect();
         if let Some(pos) = cursor_to_pixel(window.size(), size, vp, cursor) {
             out.write(InspectorCommand::SelectPixel { camera: e, pos });
+            clicked.write(super::pixel_card::ScenePixelClicked {
+                camera: e,
+                pos,
+                ui: cursor / scale.0.max(0.01),
+            });
             return;
         }
     }

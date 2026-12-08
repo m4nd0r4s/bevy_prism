@@ -44,6 +44,11 @@ use crate::fonts::{ICON_LINE_HEIGHT, Icon};
 use crate::theme::{Pillar, PrismTheme, TextRole, token};
 use crate::widgets::color_picker::{ColorChange, linear_to_color, parse_hex, to_hex};
 
+/// A color that can be dragged onto a color field (the pixel inspector's swatch): dropping it on a
+/// field sets the field to this color, as a drag from another field does.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct ColorDragSource(pub LinearRgba);
+
 /// Triggered on the field when the eyedropper button is pressed: U10 samples the scene pixel and
 /// answers with a [`ColorChange`]-equivalent through [`ColorField::sync`].
 #[derive(EntityEvent, Clone, Copy, Debug)]
@@ -681,11 +686,13 @@ pub(super) fn on_eyedropper_key(
     }
 }
 
-/// A color dragged from one field's hex label and dropped on another field copies it.
+/// A color dragged from one field's swatch or hex label (or from the pixel inspector's swatch) and
+/// dropped on another field copies it.
 pub(super) fn on_drop(
     ev: On<PointerDragDrop>,
     parents: Query<&ChildOf>,
     mut fields: Query<(Entity, &mut ColorField)>,
+    sources: Query<&ColorDragSource>,
     mut commands: Commands,
 ) {
     let up = |mut e: Entity, fields: &Query<(Entity, &mut ColorField)>| {
@@ -696,13 +703,19 @@ pub(super) fn on_drop(
             e = parents.get(e).ok()?.parent();
         }
     };
-    let (Some(target), Some(source)) = (up(ev.entity, &fields), up(ev.dropped, &fields)) else {
+    let Some(target) = up(ev.entity, &fields) else {
         return;
     };
-    if target == source {
-        return;
-    }
-    let value = fields.get(source).map(|(_, f)| f.value).ok();
+    // A color source anywhere up the dragged entity's chain (the pixel card's swatch).
+    let from_source = std::iter::once(ev.dropped)
+        .chain(parents.iter_ancestors(ev.dropped))
+        .find_map(|e| sources.get(e).ok())
+        .map(|s| s.0);
+    let value = match (from_source, up(ev.dropped, &fields)) {
+        (Some(v), _) => Some(v),
+        (None, Some(source)) if source != target => fields.get(source).map(|(_, f)| f.value).ok(),
+        _ => None,
+    };
     if let (Some(v), Ok((_, mut t))) = (value, fields.get_mut(target)) {
         t.value = v;
         announce(&mut commands, target, &t, true);
@@ -839,6 +852,7 @@ pub(super) fn style(
 
 /// Makes the Feathers swatch fill the slot the kit gives it (44 x field height): Feathers draws
 /// an 18 px swatch in a tool button.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fit_swatches(
     theme: Res<PrismTheme>,
     swatches: Query<Entity, (With<ColorSwatchPart>, Without<SwatchFitted>)>,
@@ -846,6 +860,7 @@ pub(super) fn fit_swatches(
     mut nodes: Query<&mut Node>,
     marks: Query<(), With<bevy::feathers::controls::FeathersColorSwatch>>,
     images: Query<(), With<ImageNode>>,
+    menu_buttons: Query<(), With<bevy::ui_widgets::MenuButton>>,
     mut commands: Commands,
 ) {
     let h = theme.metrics().field - 2.0;
@@ -853,6 +868,13 @@ pub(super) fn fit_swatches(
         // The button: the first child; the swatch: inside it.
         let mut stack: Vec<Entity> = children.get(root).map(|c| c.to_vec()).unwrap_or_default();
         while let Some(e) = stack.pop() {
+            // The swatch opens its popup on release, not on press (Feathers' menu buttons open on
+            // press): a press that moves is a drag, and the swatch is a drag source (prism-az1.39).
+            if menu_buttons.contains(e) {
+                commands
+                    .entity(e)
+                    .try_remove::<bevy::ui_widgets::ActivateOnPress>();
+            }
             // The tool button's own chevron: the swatch is the whole control.
             if images.contains(e)
                 && let Ok(mut n) = nodes.get_mut(e)
