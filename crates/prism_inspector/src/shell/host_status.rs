@@ -538,6 +538,7 @@ pub(crate) fn spin(
     time: Res<Time<Real>>,
     mut spinners: Query<&mut UiTransform, With<HostSpinner>>,
     mut redraw: MessageWriter<RequestRedraw>,
+    wake: Option<ResMut<crate::wake::WakeLog>>,
 ) {
     if theme.reduce_motion || spinners.is_empty() {
         return;
@@ -547,6 +548,9 @@ pub(crate) fn spin(
         t.rotation = Rot2::radians(turn);
     }
     redraw.write(RequestRedraw);
+    if let Some(mut w) = wake {
+        w.count_shell_redraw();
+    }
 }
 
 /// A click on a host item: the message, and what the item asked for.

@@ -29,6 +29,7 @@ pub mod shell;
 pub mod testing;
 pub mod theme;
 pub mod view;
+pub mod wake;
 pub mod widgets;
 
 use bevy::prelude::*;
@@ -57,6 +58,7 @@ impl Plugin for InspectorPlugin {
         shell::build_plugin(app);
         shell::notify::build(app);
         overlay::build(app);
+        wake::build(app);
         app.add_plugins(debug_ui::UiDebugPlugin);
         // The preview scenes are drawn on the theme's colors (prism-az1.31).
         app.add_systems(

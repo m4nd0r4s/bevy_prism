@@ -553,15 +553,17 @@ pub(crate) fn fit_tabs(
         }
     }
     // The button, and a dot on it when a hidden tab has a badge.
-    if let Ok(mut n) = nodes.get_mut(e.tabs_more) {
-        set(
-            &mut n.display,
-            if hidden.is_empty() {
-                Display::None
-            } else {
-                Display::Flex
-            },
-        );
+    // (Compared before they are written: `set(&mut n.display, ..)` would flag the node changed
+    // every frame, and this system runs every frame.)
+    let want = if hidden.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if let Ok(mut n) = nodes.get_mut(e.tabs_more)
+        && n.display != want
+    {
+        n.display = want;
     }
     let refs = data.refs();
     let worst = hidden
@@ -574,15 +576,15 @@ pub(crate) fn fit_tabs(
             _ => 1,
         });
     if let Some(dot) = more_state.dot {
-        if let Ok(mut n) = nodes.get_mut(dot) {
-            set(
-                &mut n.display,
-                if worst.is_some() {
-                    Display::Flex
-                } else {
-                    Display::None
-                },
-            );
+        let want = if worst.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if let Ok(mut n) = nodes.get_mut(dot)
+            && n.display != want
+        {
+            n.display = want;
         }
         if let Some(b) = &worst
             && let Ok(mut bg) = fills.get_mut(dot)
@@ -593,7 +595,10 @@ pub(crate) fn fit_tabs(
                 Badge::Dot(t) => t.clone(),
                 Badge::None => token::STATUS_ERROR,
             };
-            set(&mut bg.0, theme.color(t));
+            let c = theme.color(t);
+            if bg.0 != c {
+                bg.0 = c;
+            }
         }
     }
     if more_state.hidden != hidden {

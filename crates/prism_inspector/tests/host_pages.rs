@@ -912,3 +912,113 @@ fn the_tab_overflow_goldens() {
         );
     }
 }
+
+// ---- wake diagnostics --------------------------------------------------------------------------
+
+use prism_inspector::wake::{WakeLog, WakeLogPlugin};
+
+/// `PRISM_WAKE_LOG`: once a second the log says how many frames came and what asked for them. With
+/// a busy status item the shell's own spinner is the waker, and the summary names it; once the item
+/// is done nothing asks for a frame any more.
+#[test]
+fn the_wake_log_names_the_spinner_that_keeps_the_loop_awake() {
+    let Some(mut ui) = UiDriver::new(
+        "wake_log",
+        UiConfig {
+            size: Vec2::new(1000.0, 700.0),
+            ..default()
+        },
+        |app| {
+            app.add_plugins((InspectorPlugin, WakeLogPlugin { frames: false }));
+        },
+    ) else {
+        return;
+    };
+    open(&mut ui);
+    ui.world_mut()
+        .resource_mut::<HostStatus>()
+        .set(StatusItem::new("studio.build", "Building… 40%").tone(StatusTone::Busy));
+    ui.wait_until("a summary with a spinner", 3000, |w| {
+        w.resource::<WakeLog>()
+            .summaries
+            .iter()
+            .any(|s| s.contains("spinners 1"))
+    });
+    let s = ui
+        .world()
+        .resource::<WakeLog>()
+        .summaries
+        .iter()
+        .find(|s| s.contains("spinners 1"))
+        .cloned()
+        .unwrap();
+    assert!(
+        s.contains("RequestRedraw x") && !s.contains("RequestRedraw x0 (shell spinners x0)"),
+        "the spinner's redraw requests are counted: {s}"
+    );
+    assert!(s.contains("resources changed ["), "{s}");
+    // Done: no spinner, no shell redraw requests in the next summaries.
+    ui.world_mut()
+        .resource_mut::<HostStatus>()
+        .set(StatusItem::new("studio.build", "Built").tone(StatusTone::Ok));
+    let seen = ui.world().resource::<WakeLog>().summaries.len();
+    ui.wait_until("a quiet summary", 3000, |w| {
+        w.resource::<WakeLog>()
+            .summaries
+            .iter()
+            .skip(seen + 1)
+            .any(|s| s.contains("spinners 0"))
+    });
+    let quiet = ui
+        .world()
+        .resource::<WakeLog>()
+        .summaries
+        .iter()
+        .skip(seen + 1)
+        .find(|s| s.contains("spinners 0"))
+        .cloned()
+        .unwrap();
+    assert!(quiet.contains("(shell spinners x0)"), "{quiet}");
+}
+
+/// Nothing of the shell asks the loop for a frame by itself (the Studio's idle budget): open, a
+/// toast, a progress toast, a hover with its tooltip and a drawer, and not one `RequestRedraw`.
+/// (The one exception is a busy status item's spinner, above.)
+#[test]
+fn an_idle_shell_with_toasts_and_tooltips_never_requests_a_redraw() {
+    use bevy::window::RequestRedraw;
+    use prism_inspector::widgets::kit::ShowToast;
+    #[derive(Resource, Default)]
+    struct Asked(u32);
+    let Some(mut ui) = UiDriver::new(
+        "no_redraw",
+        UiConfig {
+            size: Vec2::new(1000.0, 700.0),
+            ..default()
+        },
+        |app| {
+            app.init_resource::<Asked>()
+                .add_plugins(InspectorPlugin)
+                .add_systems(
+                    Last,
+                    |mut r: MessageReader<RequestRedraw>, mut n: ResMut<Asked>| {
+                        n.0 += r.read().count() as u32;
+                    },
+                );
+        },
+    ) else {
+        return;
+    };
+    open(&mut ui);
+    ui.world_mut()
+        .trigger(ShowToast::progress("apply", "Applying graph…", "175 ms"));
+    ui.world_mut()
+        .trigger(ShowToast::error("Oops", "a failure"));
+    ui.world_mut()
+        .write_message(InspectorUiCommand::Drawer(Some(
+            prism_inspector::shell::DrawerTab::History,
+        )));
+    ui.hover("shell.status.mode");
+    ui.wait_frames(120);
+    assert_eq!(ui.world().resource::<Asked>().0, 0);
+}
