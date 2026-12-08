@@ -710,6 +710,20 @@ pub mod input {
         );
     }
 
+    /// Writes a sideways wheel event of `lines` notches at `at` (positive scrolls left).
+    pub fn wheel_x(world: &mut World, at: Vec2, lines: f32) {
+        pointer(
+            world,
+            at,
+            PointerAction::Scroll {
+                unit: MouseScrollUnit::Line,
+                x: lines,
+                y: 0.0,
+                phase: TouchPhase::Moved,
+            },
+        );
+    }
+
     /// Writes one `KeyboardInput` (the window entity is the primary window, or a placeholder).
     pub fn key_event(
         world: &mut World,

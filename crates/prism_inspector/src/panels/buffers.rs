@@ -35,7 +35,7 @@ use crate::widgets::kit::{
 use crate::widgets::plot::{Plot, PlotMode, spawn_plot};
 use crate::widgets::style::{column, row};
 use crate::widgets::virtual_table::{
-    RowActivated, TableScrolled, scroll_to, spawn_virtual_scrollbar, spawn_virtual_table_aligned,
+    RowActivated, TableScrolled, scroll_to, spawn_virtual_scrollbar, spawn_virtual_table_fit,
 };
 use crate::widgets::{VirtualTable, VirtualTableData};
 
@@ -890,7 +890,7 @@ fn build_table(
     let mut right = vec![true];
     right.extend(layout.fields.iter().map(|f| numeric(&f.ty)));
     let titles: Vec<&str> = cols.iter().map(String::as_str).collect();
-    let table = spawn_virtual_table_aligned(
+    let table = spawn_virtual_table_fit(
         commands,
         theme,
         parent,

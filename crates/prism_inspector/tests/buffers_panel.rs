@@ -30,6 +30,10 @@ fn raw_buffer(ui: &mut UiDriver, name: &'static str, n: usize) -> AssetId<Shader
         bytes.extend(le(&[i as f32, 2.0 * i as f32, 3.0 * i as f32]));
         bytes.extend((i as u32).to_le_bytes());
     }
+    raw_bytes(ui, name, bytes)
+}
+
+fn raw_bytes(ui: &mut UiDriver, name: &'static str, bytes: Vec<u8>) -> AssetId<ShaderBuffer> {
     let mut b = ShaderBuffer::from(bytes);
     b.buffer_usage |= BufferUsages::STORAGE | BufferUsages::COPY_SRC;
     b.label = name.into();
@@ -317,4 +321,98 @@ fn the_buffers_page_goldens() {
         tol,
     );
     let _ = BufferInfoText;
+}
+
+/// az1.112: the table of `grass_buffers.png` lost the first component of a `vec3f` on its left
+/// and cut its last column on the right. Now a column is as wide as its widest value, a value
+/// that cannot fit ends in `…`, and a table wider than its box slides sideways: the layout walker
+/// finds no clipped text in any cell at three zone widths.
+#[test]
+fn table_columns_fit_their_values_and_scroll_sideways() {
+    use prism_inspector::testing::layout;
+    let Some(mut ui) = rig("buffers_columns") else {
+        return;
+    };
+    // `position: vec3f` of wide values, a `lean: f32`, and an id.
+    let mut bytes = Vec::new();
+    for i in 0..60u32 {
+        let k = i as f32;
+        bytes.extend(le(&[
+            6.0 + k,
+            -0.2159 - k * 0.001,
+            -31.9578 - k * 7.3125,
+            -0.123_456 * k,
+        ]));
+        bytes.extend(i.to_le_bytes());
+    }
+    let id = raw_bytes(&mut ui, "positions", bytes);
+    select(&mut ui, id);
+    ui.click("buffers.format.box");
+    ui.type_text("f32x3, f32, u32");
+    ui.wait_frames(40);
+    let mut report = Vec::new();
+    let mut scrolled_at_360 = false;
+    for width in [960.0_f32, 520.0, 360.0] {
+        ui.world_mut()
+            .write_message(InspectorUiCommand::ZoneWidth(width));
+        ui.wait_frames(40);
+        let (e, t, d) = table(&mut ui);
+        assert!(t.fit, "the Buffers table fits its columns");
+        let widest = d
+            .cells
+            .iter()
+            .map(|r| r[1].len())
+            .max()
+            .expect("rows are read");
+        assert!(widest >= 18, "the position column holds `x, y, z` values");
+        for v in layout::check(ui.world_mut(), e, 24.0) {
+            report.push(format!("{width}: {v}"));
+        }
+        // The cells show their whole values (no ellipsis) while the column is under its cap.
+        let shown: Vec<String> = {
+            let w = ui.world_mut();
+            w.query::<(&TableCell, &Text)>()
+                .iter(w)
+                .filter(|(c, _)| c.table == e && c.column == 1)
+                .map(|(_, t)| t.0.clone())
+                .collect()
+        };
+        assert!(
+            shown
+                .iter()
+                .all(|s| !s.contains('…') && (s.is_empty() || s.matches(',').count() == 2)),
+            "{width}: the position cells show x, y and z: {shown:?}"
+        );
+        // A table wider than its box slides: the thumb is there and a sideways wheel moves it.
+        let total = prism_inspector::widgets::virtual_table::total_width(&t);
+        let view = ui.rect_of(e).width();
+        if total > view + 1.0 {
+            assert!(width < 600.0, "{width}: {total} > {view}");
+            let before = t.scroll_x;
+            let at = ui.rect_of(e).center();
+            ui.move_to(at);
+            ui.wait_frames(2);
+            prism_inspector::testing::input::wheel_x(ui.world_mut(), at, -3.0);
+            ui.wait_frames(8);
+            let (_, t2, _) = table(&mut ui);
+            assert!(
+                t2.scroll_x > before,
+                "{width}: scroll_x {before} -> {}",
+                t2.scroll_x
+            );
+            scrolled_at_360 = true;
+            for v in layout::check(ui.world_mut(), e, 24.0) {
+                report.push(format!("{width} scrolled: {v}"));
+            }
+        }
+    }
+    assert!(scrolled_at_360, "the table is wider than the narrow zone");
+    report.sort();
+    report.dedup();
+    assert!(
+        report.is_empty(),
+        "{} violations:\n{}",
+        report.len(),
+        report.join("\n")
+    );
 }

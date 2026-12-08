@@ -60,6 +60,7 @@ pub use vec_input::{VecChange, VecComponent, VecInput, spawn_vec_input};
 pub use virtual_table::{
     RowActivated, TableCell, TableRow, TableScrolled, VirtualScrollbar, VirtualTable,
     VirtualTableData, spawn_virtual_list, spawn_virtual_scrollbar, spawn_virtual_table,
+    spawn_virtual_table_fit,
 };
 
 /// Registers the widgets (materials, embedded shaders and systems). Requires `FeathersPlugins`.
@@ -113,6 +114,7 @@ impl Plugin for InspectorWidgetsPlugin {
                     virtual_table::fill_cells,
                     virtual_table::style_selected,
                     virtual_table::sync_scrollbars,
+                    (virtual_table::fit_columns, virtual_table::apply_fit).chain(),
                     plot::sync_plots,
                     texture_view::sync_view_materials::<TextureViewMaterial>,
                     texture_view::sync_view_materials::<TextureViewLoadMaterial>,

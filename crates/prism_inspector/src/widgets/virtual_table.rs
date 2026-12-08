@@ -9,8 +9,10 @@ use bevy::feathers::tokens;
 use bevy::input::mouse::MouseScrollUnit;
 use bevy::picking::events::{PointerDrag, PointerDragStart, PointerPress, PointerScroll};
 use bevy::prelude::*;
+use bevy::ui::OverflowAxis;
 use bevy::ui_widgets::{Activate, Button};
 
+use super::kit::Ellipsis;
 use super::style::{InspectorFonts, TextStyle, bg, column, row, row_height, text};
 
 /// The table.
@@ -24,13 +26,23 @@ pub struct VirtualTable {
     pub visible: usize,
     /// Column titles (empty: no header).
     pub columns: Vec<String>,
-    /// Width of each column (px); the last one stretches.
+    /// Width of each column (px); the last one stretches (a fit table only grows them).
     pub widths: Vec<f32>,
     /// Columns whose text is aligned to the right (numbers); the missing ones are left aligned.
     pub right: Vec<bool>,
     /// The selected row (an absolute index): its slot is tinted while it is in the window.
     pub selected: Option<u64>,
+    /// Columns **fit their content** (prism-az1.112): a column is as wide as its widest cell or
+    /// title (never narrower than `widths` says, never wider than [`MAX_COLUMN_W`]), a cell
+    /// that still does not fit ends with `…`, and a table wider than its box scrolls
+    /// horizontally (wheel or trackpad sideways, `Shift` + wheel, or the bar under the rows).
+    pub fit: bool,
+    /// Horizontal offset of the rows, logical px (fit tables).
+    pub scroll_x: f32,
 }
+
+/// The widest a fitted column grows (logical px).
+pub const MAX_COLUMN_W: f32 = 360.0;
 
 impl VirtualTable {
     /// The range of visible rows.
@@ -60,6 +72,32 @@ pub struct TableRow {
     pub table: Entity,
     /// Position in the window.
     pub slot: usize,
+}
+
+/// The header or a row of a fit table: it is as wide as the columns and slides with the
+/// horizontal scroll.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct TableLine {
+    /// The table.
+    pub table: Entity,
+}
+
+/// The box of a column's cell (in the header or a row): its width follows the table's `widths`.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct TableColumnBox {
+    /// The table.
+    pub table: Entity,
+    /// Column.
+    pub column: usize,
+}
+
+/// The title text of a column of a fit table (measured with the cells).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct TableTitle {
+    /// The table.
+    pub table: Entity,
+    /// Column.
+    pub column: usize,
 }
 
 /// A cell.
@@ -133,6 +171,43 @@ pub fn spawn_virtual_table_aligned(
     rows: u64,
     visible: usize,
 ) -> Entity {
+    spawn_table(
+        commands, fonts, parent, columns, widths, right, rows, visible, false,
+    )
+}
+
+/// A table whose columns **fit their content** and that scrolls sideways when they do not fit
+/// the box ([`VirtualTable::fit`]). `widths` are the starting widths (a column only grows).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_virtual_table_fit(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    columns: &[&str],
+    widths: &[f32],
+    right: &[bool],
+    rows: u64,
+    visible: usize,
+) -> Entity {
+    let table = spawn_table(
+        commands, fonts, parent, columns, widths, right, rows, visible, true,
+    );
+    spawn_hscrollbar(commands, table);
+    table
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_table(
+    commands: &mut Commands,
+    fonts: &InspectorFonts,
+    parent: Entity,
+    columns: &[&str],
+    widths: &[f32],
+    right: &[bool],
+    rows: u64,
+    visible: usize,
+    fit: bool,
+) -> Entity {
     let table = commands
         .spawn((
             VirtualTable {
@@ -143,13 +218,24 @@ pub fn spawn_virtual_table_aligned(
                 widths: widths.to_vec(),
                 right: right.to_vec(),
                 selected: None,
+                fit,
+                scroll_x: 0.0,
             },
             VirtualTableData::default(),
             Node {
                 width: Val::Percent(100.0),
                 // Fixed height (rows): the panel's scroll area scrolls instead of squeezing it.
                 flex_shrink: 0.0,
-                overflow: Overflow::clip(),
+                // A fit table is a scroll area on x (its rows slide with `scroll_x`), so the rows
+                // that are scrolled out are hidden on purpose, not clipped by accident.
+                overflow: if fit {
+                    Overflow {
+                        x: OverflowAxis::Scroll,
+                        y: OverflowAxis::Clip,
+                    }
+                } else {
+                    Overflow::clip()
+                },
                 ..column(0.0)
             },
             bg(tokens::SUBPANE_BODY_BG),
@@ -171,10 +257,40 @@ pub fn spawn_virtual_table_aligned(
                 ChildOf(table),
             ))
             .id();
+        if fit {
+            commands.entity(header).insert((
+                TableLine { table },
+                Node {
+                    height: Val::Px(row_h),
+                    flex_shrink: 0.0,
+                    ..row(0.0)
+                },
+            ));
+        }
         for (c, title) in columns.iter().enumerate() {
-            commands
-                .spawn((cell_node(widths, right, c, ncol), ChildOf(header)))
-                .with_child(text(fonts, *title, TextStyle::MonoDim));
+            let cell = commands
+                .spawn((cell_node(widths, right, c, ncol, fit), ChildOf(header)))
+                .id();
+            if fit {
+                commands
+                    .entity(cell)
+                    .insert(TableColumnBox { table, column: c });
+            }
+            let mut t = commands.spawn((text(fonts, *title, TextStyle::MonoDim), ChildOf(cell)));
+            if fit {
+                t.insert((
+                    TableTitle { table, column: c },
+                    Node {
+                        min_width: Val::Px(0.0),
+                        margin: if right.get(c).copied().unwrap_or(false) {
+                            UiRect::left(Val::Auto)
+                        } else {
+                            UiRect::ZERO
+                        },
+                        ..default()
+                    },
+                ));
+            }
         }
     }
     for slot in 0..visible {
@@ -195,24 +311,73 @@ pub fn spawn_virtual_table_aligned(
         if slot % 2 == 1 {
             commands.entity(r).insert(bg(tokens::GROUP_BG));
         }
+        if fit {
+            commands.entity(r).insert((
+                TableLine { table },
+                Node {
+                    height: Val::Px(row_h),
+                    border: UiRect::left(Val::Px(2.0)),
+                    flex_shrink: 0.0,
+                    ..row(0.0)
+                },
+            ));
+        }
         for column in 0..ncol {
-            commands
-                .spawn((cell_node(widths, right, column, ncol), ChildOf(r)))
-                .with_child((
-                    TableCell {
-                        table,
-                        slot,
-                        column,
+            let cell = commands
+                .spawn((cell_node(widths, right, column, ncol, fit), ChildOf(r)))
+                .id();
+            if fit {
+                commands
+                    .entity(cell)
+                    .insert(TableColumnBox { table, column });
+            }
+            let mut t = commands.spawn((
+                TableCell {
+                    table,
+                    slot,
+                    column,
+                },
+                text(fonts, "", TextStyle::Mono),
+                ChildOf(cell),
+            ));
+            if fit {
+                // The cell limits the text (`Ellipsis::within`); a number sits at the cell's right
+                // edge with an auto margin.
+                t.insert((
+                    Ellipsis::new("").within(cell),
+                    Node {
+                        min_width: Val::Px(0.0),
+                        margin: if right.get(column).copied().unwrap_or(false) {
+                            UiRect::left(Val::Auto)
+                        } else {
+                            UiRect::ZERO
+                        },
+                        ..default()
                     },
-                    text(fonts, "", TextStyle::Mono),
                 ));
+            }
         }
     }
     table
 }
 
-fn cell_node(widths: &[f32], right: &[bool], c: usize, n: usize) -> Node {
+fn cell_node(widths: &[f32], right: &[bool], c: usize, n: usize, fit: bool) -> Node {
     let w = widths.get(c).copied().unwrap_or(80.0);
+    if fit {
+        return Node {
+            justify_content: if right.get(c).copied().unwrap_or(false) {
+                JustifyContent::FlexEnd
+            } else {
+                JustifyContent::FlexStart
+            },
+            width: Val::Px(w),
+            flex_shrink: 0.0,
+            min_width: Val::Px(0.0),
+            padding: UiRect::horizontal(Val::Px(4.0)),
+            overflow: Overflow::clip(),
+            ..default()
+        };
+    }
     // The last column takes what is left, unless numbers are aligned to the right: a number
     // that far from its neighbors is not read with them.
     let stretch = c + 1 == n && !right.iter().any(|&r| r);
@@ -258,6 +423,15 @@ fn on_scroll(
         return;
     };
     ev.propagate(false);
+    // A fit table slides sideways when the gesture is mostly horizontal.
+    if t.fit && ev.x.abs() > ev.y.abs() {
+        let px = match ev.unit {
+            MouseScrollUnit::Line => ev.x * 40.0,
+            MouseScrollUnit::Pixel => ev.x,
+        };
+        t.scroll_x = (t.scroll_x - px).max(0.0);
+        return;
+    }
     let lines = match ev.unit {
         MouseScrollUnit::Line => -ev.y * 3.0,
         MouseScrollUnit::Pixel => -ev.y / row_height(&theme),
@@ -278,19 +452,248 @@ fn on_scroll(
 /// Copies the texts from [`VirtualTableData`] to the cells (only those that changed).
 pub(crate) fn fill_cells(
     tables: Query<(Entity, &VirtualTable, &VirtualTableData), Changed<VirtualTableData>>,
-    mut cells: Query<(&TableCell, &mut Text)>,
+    mut cells: Query<(&TableCell, &mut Text, Option<&mut Ellipsis>)>,
 ) {
     for (table, t, data) in &tables {
         let off = t.first.saturating_sub(data.first) as usize;
-        for (cell, mut txt) in cells.iter_mut().filter(|(c, _)| c.table == table) {
+        for (cell, mut txt, ellipsis) in cells.iter_mut().filter(|(c, _, _)| c.table == table) {
             let v = data
                 .cells
                 .get(off + cell.slot)
                 .and_then(|r| r.get(cell.column))
                 .map(String::as_str)
                 .unwrap_or("");
-            if txt.0 != v {
+            // A fit table's cell shortens itself with `…`: the `Ellipsis` writes the text.
+            if let Some(mut e) = ellipsis {
+                if e.full != v {
+                    e.set(v);
+                }
+            } else if txt.0 != v {
                 txt.0 = v.to_string();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fit tables: columns that fit their content, and the sideways scroll (prism-az1.112)
+// ---------------------------------------------------------------------------------------------
+
+/// The horizontal scrollbar of a fit table: a track along the bottom edge, shown only while the
+/// columns are wider than the table.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct HScrollbar {
+    /// The table it scrolls.
+    pub table: Entity,
+    drag_from: Option<f32>,
+}
+
+/// The thumb of an [`HScrollbar`].
+#[derive(Component, Clone, Copy, Debug)]
+pub struct HScrollbarThumb;
+
+/// Height of the horizontal scrollbar (logical px).
+pub const HSCROLLBAR_H: f32 = 6.0;
+
+fn spawn_hscrollbar(commands: &mut Commands, table: Entity) {
+    let track = commands
+        .spawn((
+            HScrollbar {
+                table,
+                drag_from: None,
+            },
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                height: Val::Px(HSCROLLBAR_H),
+                display: Display::None,
+                border_radius: BorderRadius::all(Val::Px(3.0)),
+                ..default()
+            },
+            bg(tokens::SCROLLBAR_BG),
+            ChildOf(table),
+            Name::new("prism_inspector: table horizontal scrollbar"),
+        ))
+        .observe(on_hbar_drag_start)
+        .observe(on_hbar_drag)
+        .id();
+    commands.spawn((
+        HScrollbarThumb,
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(0.0),
+            bottom: Val::Px(0.0),
+            left: Val::Px(0.0),
+            width: Val::Px(20.0),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
+            ..default()
+        },
+        bg(tokens::SCROLLBAR_THUMB),
+        Pickable::IGNORE,
+        ChildOf(track),
+    ));
+}
+
+fn on_hbar_drag_start(
+    ev: On<PointerDragStart>,
+    mut bars: Query<&mut HScrollbar>,
+    tables: Query<&VirtualTable>,
+) {
+    let Ok(mut bar) = bars.get_mut(ev.event_target()) else {
+        return;
+    };
+    bar.drag_from = tables.get(bar.table).ok().map(|t| t.scroll_x);
+}
+
+fn on_hbar_drag(
+    ev: On<PointerDrag>,
+    bars: Query<(&HScrollbar, &ComputedNode)>,
+    mut tables: Query<(&mut VirtualTable, &ComputedNode)>,
+) {
+    let Ok((bar, track)) = bars.get(ev.event_target()) else {
+        return;
+    };
+    let (Some(from), Ok((mut t, node))) = (bar.drag_from, tables.get_mut(bar.table)) else {
+        return;
+    };
+    let track_w = (track.size().x * track.inverse_scale_factor).max(1.0);
+    let total = total_width(&t);
+    let px_per_px = total / track_w.max(1.0);
+    t.scroll_x = (from + ev.distance.x * px_per_px).max(0.0);
+}
+
+/// The width of all the columns of a table, with the row's selection edge.
+pub fn total_width(t: &VirtualTable) -> f32 {
+    t.widths.iter().sum::<f32>() + 2.0
+}
+
+/// Grows each column of a fit table to the widest of its cells and its title (never shrinks: the
+/// columns would jump while the rows scroll). A cell that is shortened by its `Ellipsis` counts
+/// with its whole width, up to [`MAX_COLUMN_W`].
+pub(crate) fn fit_columns(
+    tables: Query<(Entity, &VirtualTable)>,
+    cells: Query<(&TableCell, &ComputedNode, Option<&Ellipsis>)>,
+    titles: Query<(&TableTitle, &ComputedNode)>,
+    mut grow: Local<bevy::platform::collections::HashMap<(Entity, usize), f32>>,
+    mut writer: Commands,
+) {
+    if !tables.iter().any(|(_, t)| t.fit) {
+        return;
+    }
+    grow.clear();
+    let mut note = |table: Entity, column: usize, w: f32| {
+        let e = grow.entry((table, column)).or_insert(0.0);
+        *e = e.max(w);
+    };
+    for (c, node, e) in &cells {
+        let content = node.content_size().x * node.inverse_scale_factor;
+        let w = e.and_then(Ellipsis::full_width).unwrap_or(content);
+        note(c.table, c.column, w + 9.0);
+    }
+    for (c, node) in &titles {
+        note(
+            c.table,
+            c.column,
+            node.content_size().x * node.inverse_scale_factor + 9.0,
+        );
+    }
+    let mut changes: Vec<(Entity, usize, f32)> = Vec::new();
+    for (&(table, column), &need) in grow.iter() {
+        let Ok((_, t)) = tables.get(table) else {
+            continue;
+        };
+        let have = t.widths.get(column).copied().unwrap_or(0.0);
+        let want = need.ceil().min(MAX_COLUMN_W);
+        if t.fit && want > have + 0.5 {
+            changes.push((table, column, want));
+        }
+    }
+    if changes.is_empty() {
+        return;
+    }
+    writer.queue(move |world: &mut World| {
+        for (table, column, w) in changes {
+            if let Some(mut t) = world.get_mut::<VirtualTable>(table) {
+                if t.widths.len() <= column {
+                    t.widths.resize(column + 1, 80.0);
+                }
+                if t.widths[column] < w {
+                    t.widths[column] = w;
+                }
+            }
+        }
+    });
+}
+
+/// Applies a fit table's widths and scroll to its boxes, and places the horizontal scrollbar.
+pub(crate) fn apply_fit(
+    mut tables: Query<(Entity, &mut VirtualTable, &ComputedNode)>,
+    mut boxes: Query<(&TableColumnBox, &mut Node), Without<TableLine>>,
+    mut lines: Query<(&TableLine, &mut Node), Without<TableColumnBox>>,
+    bars: Query<(Entity, &HScrollbar, &Children)>,
+    mut nodes: Query<&mut Node, (Without<TableColumnBox>, Without<TableLine>)>,
+) {
+    for (table, mut t, computed) in &mut tables {
+        if !t.fit {
+            continue;
+        }
+        let view = (computed.size().x * computed.inverse_scale_factor).max(1.0);
+        let total = total_width(&t);
+        let max = (total - view).max(0.0);
+        let x = t.scroll_x.clamp(0.0, max);
+        if (x - t.scroll_x).abs() > 0.01 {
+            t.scroll_x = x;
+        }
+        // The columns' widths, only where they differ.
+        for (b, mut n) in &mut boxes {
+            if b.table != table {
+                continue;
+            }
+            let want = Val::Px(t.widths.get(b.column).copied().unwrap_or(80.0));
+            if n.width != want {
+                n.width = want;
+            }
+        }
+        for (l, mut n) in &mut lines {
+            if l.table != table {
+                continue;
+            }
+            let (w, left) = (Val::Px(total), Val::Px(-x));
+            if n.width != w {
+                n.width = w;
+            }
+            if n.left != left {
+                n.left = left;
+            }
+        }
+        for (track, bar, kids) in &bars {
+            if bar.table != table {
+                continue;
+            }
+            let needed = max > 0.5;
+            if let Ok(mut n) = nodes.get_mut(track) {
+                let want = if needed { Display::Flex } else { Display::None };
+                if n.display != want {
+                    n.display = want;
+                }
+            }
+            if needed {
+                let share = (view / total).clamp(0.0, 1.0);
+                let thumb = (view * share).max(24.0).min(view);
+                let at = (view - thumb) * (x / max);
+                for k in kids.iter() {
+                    if let Ok(mut n) = nodes.get_mut(k) {
+                        let (w, l) = (Val::Px(thumb), Val::Px(at));
+                        if n.width != w {
+                            n.width = w;
+                        }
+                        if n.left != l {
+                            n.left = l;
+                        }
+                    }
+                }
             }
         }
     }
