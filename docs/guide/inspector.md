@@ -274,24 +274,39 @@ Note: once opened, the preview adds a second `Camera3d` to the app (inactive whe
 
 The **Pipelines** category shows the `prism_material_<name>_*` passes and the state of each one.
 
-### Compute
+### Compute (Jobs)
 
-The panel lists the jobs with their state (`ok`, `pending`, `paused`, `quarantine`, `error`), stage and average GPU time. For the selected job, it shows:
-- a chart of the last 120 timings;
-- Pause, Resume and "1 frame" (runs the jobs paused by the inspector once);
-- the thread inspector: pick the `gid.x` and click "Inspect thread". The report shows the `watch_*` values and the elements read before and after the dispatch, field by field when the element is a struct.
+The page opens on the **frame strip**: every node of the last resolved frame as a bar on one time axis, in execution order, colored by stage, with the total and the longest named (`Total 1.164 ms · longest cull_grass 0.885 ms`). Hover a bar for its stage and time, click it to select its job. The numbers are `PrismTimings`' own; on a device without timestamp queries the strip says "GPU timings unavailable on this device". Under it, the **transport**: **Pause** (`P`), **Resume** (`R`) and **Step** (`.`) act on the selected job (the same as the palette's `Pause`, `Resume all jobs`, `Step jobs one frame`).
 
-![Compute](../img/phase-4/inspector_compute.jpg)
+The list is a filterable list (chips All, OK, Paused, Errors): each row has a state badge (`ok`, `pending`, `paused`, `quarantine`, `error`), and the dispatch size, the last GPU time and the error on its second line. A job in quarantine also raises a banner at the top with **Resume**.
+
+The selected job is a header card and a Details panel with four categories:
+- **Status**: the last time and the mean, minimum and maximum over the history.
+- **Timing**: a chart of the last 120 timings with a y axis in ms, a line at the mean, a **hover readout** (`0.278 ms · frame 337`) and a **Budget** field: the chart turns red while the job is over it (0 turns it off).
+- **Dispatch**: kernel, dispatch size, stage, resources.
+- **Thread inspector**: `x`, `y` and `z` fields (as many as the dispatch has axes), **Inspect**, and the result as rows: the `watch_*` values and, per field of each element the job touched, the value before and after the dispatch, with the fields the dispatch **changed** marked.
+
+![Compute](../img/u9/grass_compute.png)
 
 ### Buffers
 
-The panel lists the storage buffers, with the element type, the element count and the jobs that use them. The selected buffer is shown in a per-field table, with columns from the `GpuType`'s WGSL declaration.
+The list shows the storage buffers (chips Typed, Raw, In use; the element, row count and size on the second line; pinned buffers first). The selected buffer is a virtual table with columns named and typed after the `GpuType`'s WGSL declaration (`position · vec3f`), numbers aligned to the right and the index first. Only the visible rows exist and only they are read from the GPU, so the 1M blades of `grass` cost no more than a thousand rows.
 
-The table is virtual: only the visible rows exist, and only they are read from the GPU (a range read). It scrolls through the 1M blades of `grass` with no visible cost; use the mouse wheel. Below the table are the NaN/Inf count in the rows read and a bar chart of the first `f32` field.
+- **Row** field: go to a row (the window scrolls there and selects it). **Copy row** (`Cmd+C` on the selected row) puts one line of tab-separated values on the clipboard.
+- **Copy CSV**, **Export CSV** and **Export JSON** take the rows in view; the files go to `.prism/exports/<buffer>_<first>-<last>.csv` and a toast names the path.
+- **Pin** keeps a buffer at the top of the list.
+- A buffer with no reflection (made outside `GpuAssets`) has a **format** field: `f32x3, u32, f32` decodes its bytes (types `f32`, `u32`, `i32`, with `x2` to `x4`; packed, no padding), remembered per buffer.
+- A histogram of any `f32` column of the rows read (**Next column** cycles), with its range on the y axis; the NaN/Inf count in the rows read turns red when it is not zero.
 
-![Buffers](../img/phase-4/inspector_buffers.jpg)
+![Buffers](../img/u9/grass_buffers.png)
 
-A buffer created without `BufferUsages::COPY_SRC` cannot be read back: the panel (and the thread inspector, for a job's bindings) shows "not readable (no COPY_SRC)" instead of values, and the app keeps running. `GpuBuffer`s, `MaterialGlobals` and the instance arrays have `COPY_SRC`; add it with `GpuBufferDesc::add_usage(BufferUsages::COPY_SRC)` if you override the usage.
+A buffer created without `BufferUsages::COPY_SRC` cannot be read back: the page says "not readable", names the fix (`Add BufferUsages::COPY_SRC where it is made`) with a copy button, and the info line keeps "not readable (no COPY_SRC)". `GpuBuffer`s, `MaterialGlobals` and the instance arrays have `COPY_SRC`; add it with `GpuBufferDesc::add_usage(BufferUsages::COPY_SRC)` if you override the usage.
+
+### Dependencies
+
+The `prism_graph` DAG (jobs, render systems and consumer materials) drawn with **the node canvas in read-only mode**: the same pan, zoom, wires and boxes the shader graphs use, a header color per kind (dispatch, render, consumer) and, on a box, **one input per incoming edge named after its hazard** (`RAW buf6`, `WAR buf7`, `WAW buf8`). The layout is Tidy's, run once when the graph is built. Nothing edits it (the session rejects every command but the selection): a click selects the node and its job (or material) becomes the selection of its page, a double click opens it, `F` or **Fit** frames the graph. A table above the canvas lists the nodes in execution order with their last GPU time. Under the hood `prism_inspector_core::dag::build` turns the snapshot into a `prism_nodes::Graph` and `GraphEditor::open_read_only` keeps it.
+
+![Dependencies](../img/u9/grass_dependencies.png)
 
 ### Textures
 
@@ -312,12 +327,6 @@ With A checked, alpha composites the color over a checkerboard: where alpha is 0
 Every app with text has font atlas pages (Bevy's `FontAtlasSet`, 512×512 `Rgba8UnormSrgb`). They appear in the list with "(font)". Such a page has white glyphs with coverage in alpha, and the rest is transparent. In the viewer it is almost all checkerboard, with tiny glyphs in a corner. That is why the initially selected texture is the first 2D one that is not an atlas.
 
 ![Textures: the scene's offscreen image in grass](../img/phase-4/inspector_textures.jpg)
-
-### Graph
-
-The panel shows the `prism_graph` DAG in final order: jobs, render systems and consumer materials, with the stage (`*` = inferred) and the edges (RAW/WAR/WAW). The graph is fitted to the panel by an automatic zoom (a layer with many nodes no longer runs past the width). Drag to pan the view and use the wheel to zoom; that stops the automatic fit until you press **Fit**.
-
-![Graph](../img/phase-4/inspector_graph.jpg)
 
 ### Nodes
 
@@ -444,9 +453,9 @@ A wire is never made if it would close a loop, if the port does not exist, or if
 
 **The model has no UI**: `prism_inspector_core::graph::{GraphEditor, NodesPanelCommand}` (`AddNode`, `AddOp`, `Connect`, `Disconnect`, `Reconnect`, `SetConst`, `SetLabel`, `SetOp`, `Promote`, `AddProperty`, `RemoveProperty`, `RenameProperty`, `SetProperty`, `SetSettings`, `SetName`, `Move`, `Delete`, `Copy`, `Cut`, `Paste`, `Duplicate`, `Group`, `SetGroup`, `Ungroup`, `AddComment`, `SetComment`, `DeleteComment`, `InsertReroute`, `RouteThroughCustom`, `SetNormalSpace`, `FillFromHost`, `New`, `Save`, `SaveAs`, `ConvertToCode`, `PublishAsNode`, `FlushCompile`, `SetPaused`, `Undo`, `Redo`, `Open`, the selections). Each command edits the graph and recompiles it; `ApplyGraph` applies the result under the policy above. What the tab draws is data too: `node_controls`, `panel_control`, `problems` and `code_view`. Scripts and tests send the same messages the canvas does (`tests/graph_tools.rs`, `tests/graph_apply.rs`, `tests/node_canvas.rs`, `tests/node_canvas_pointer.rs` with real `PointerInput`, `tests/nodes_panel.rs`, the `graph_editor` and `graph_basics` examples).
 
-### Errors
+### Problems (formerly Errors)
 
-The panel lists the errors with source, owner and count:
+Everything that is wrong, in one filterable list with chips by severity and by source (the counts are on the chips) and a filter field. A toolbar above it groups the rows **by source** (a header per group; the toggle is `Group by source`), says how many errors and warnings there are, and **Clear**s the collected errors. With nothing wrong the page says "No problems. Shaders, pipelines, GPU and jobs are being watched."
 
 | Source | Where it comes from |
 |---|---|
@@ -454,8 +463,12 @@ The panel lists the errors with source, owner and count:
 | pipeline | pipelines in `Err` in the `PipelineCache` |
 | GPU | wgpu errors delivered to Prism's handler |
 | job | `JobStatus::Error` |
+| graph | the open shader graph's Problems (the same list as the Nodes drawer, with its fixes) |
+| asset | an asset that did not load, a node-library module that does not parse |
 
-"Open …" invokes the editor: `$PRISM_EDITOR`, with `{file}`, `{line}` and `{col}`. The default is `code -g {file}:{line}:{col}`.
+The selected problem's card shows the owner, the location, the whole diagnostic and its actions: **Open file:line** (the editor: `$PRISM_EDITOR`, with `{file}`, `{line}` and `{col}`; the default is `code -g {file}:{line}:{col}`), **Select node** (a graph problem: selects and frames it in the Nodes tab), **the fix** when the model offers one (`Fix: use xy` for a bad swizzle, `Set normal space: World`, `Route through custom`: one `NodesPanelCommand`, the same the drawer sends), **Restore** for a material in quarantine, and **Copy**.
+
+![Problems](../img/u9/grass_problems.png)
 
 ### Particles
 
@@ -563,7 +576,7 @@ Example: save an invalid `.wesl` while the game is running. The gate rejects the
 **Quarantine.** With the `debug` feature, a GPU validation error that has an owner is handled like this:
 - the handler returns `Ignore`, so the app does not close;
 - the job gets `Paused` + `Quarantined` and `JobStatus::Error("quarantine: …")`;
-- "Resume", in the Compute panel, lifts the quarantine.
+- "Resume", in the Compute page, lifts the quarantine.
 
 **Material quarantine.** The same applies to a Prism *material* pipeline (`prism_material_<name>_<pass>`) and, since v0.5.1 (prism-0cz.46), to every way a material is drawn. The entities with the material stop drawing it and get `MaterialQuarantine { owner, material }`; the app keeps running:
 

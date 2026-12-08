@@ -1787,3 +1787,51 @@ Every item is a bead under prism-az1 (labels `ux,studio`): .102 (post-v0.8.0: th
 1. `Panel` and `Group` changed from enums to ids with constants, and a few methods moved to the registry (above): acceptable for the 0.x line, or keep shims (`Group::of` for Prism's pages)?
 2. The VFX tolerance keeps the Studio's 3/255 though the scene measured here shows 1/255: keep the seen number (chosen), or the measured one?
 3. A type is one particle draw, so layers are the union per type (.104 for the real filter): acceptable until split screen needs it?
+
+## Deviations (U9)
+
+Session U9 "Compute, Buffers, Dependencies and Problems" (bead prism-az1.11, with the Compute, Buffers, Dependencies and Problems part of prism-az1.51). Commits on `ux/v0.8`: the model data (`cbdb0aa`), Problems (`42a38d0`), Dependencies (`ac36943`), Compute and Buffers with their commands (`9d652b8`), and the commit that carries this section and the guide. Pictures are in [`docs/ux/img/u9/`](ux/img/u9/): from the real `grass` window `grass_compute.png`, `grass_buffers.png`, `grass_dependencies.png` and `grass_problems.png` (against [`u3/shell_3_compute.png`](ux/img/u3/shell_3_compute.png), `shell_3b_buffers.png`, `shell_3c_dependencies.png`, `shell_6_problems.png`), and `compute_rig.png` from the test rig.
+
+### What was built
+
+- **Compute (Jobs).** The frame strip (`prism_inspector_core::frame_strip::FrameStrip::of(&PrismTimings)`: a bar per node in execution order, colored by stage, total and longest named, hover and click to select; "GPU timings unavailable" when the device has none); the transport (Pause `P`, Resume `R`, Step `.`, as buttons, keys and palette commands) and a quarantine banner with Resume; the job list on `ItemList` (state badge, dispatch, last ms, error, chips by state); the job on a Details panel (Status, Timing with a chart that has a y axis, a mean line, a hover readout and a budget that turns it red, Dispatch, Thread inspector with `x y z` by the dispatch's axes and a result that marks the fields the dispatch changed). `JobEntry` gained `dispatch`, `dispatch_dims` and `paused_by_inspector`.
+- **Buffers.** The list on `ItemList` (chips, pinned first); typed headers (`position · vec3f`), numbers right-aligned (a new `right` option and a selected-row edge in `VirtualTable`); go to row, row selection and `Cmd+C`; a format string for buffers with no reflection; Copy CSV, Export CSV and JSON of the rows in view (`.prism/exports/`); a histogram of any `f32` column with its range; the unreadable empty state with the one-line fix. The table and the histogram live in a host of their own, so typing a format does not rebuild the field. `buffer_table` (core) is the data: cells, CSV (with a reader), JSON, `parse_format`, `go_to`.
+- **Dependencies.** The GPU DAG on `node_canvas` in read-only mode. `dag::build` makes a `prism_nodes::Graph` (a signature per node in a private `NodeLibrary`, one input per incoming edge named after the hazard, Tidy run once), `GraphEditor::open_read_only` keeps it as a session that rejects every command but the selection, and a `NodeCanvas { read_only: true }` draws it from `ReadOnlyGraph` (its own editor and library: the shader graph editor never hears of it). A read-only canvas pans with the primary button, picks (`ReadOnlyPicked`), opens on a double click, takes `F`, `+`, `-`, `0` and the arrows, and has the tooltips; its menus, palette, rename and edit keys do not exist. `graph_view` is retired (the widget, its systems and its two tests).
+- **Problems.** `problem_list` (core) is the data: collected errors and the open graph's problems as `Row`s, the six origins (shader, pipeline, GPU, job, graph, asset), grouping, `ProblemFilter` and counts. The page: an `ItemList` with chips by severity and by source, a `Group by source` toggle (a **group header row**: `ItemList` learned `HEADER`, not counted by the chips, not selectable, shown with a row of its group), counts, **Clear**, the empty state, and a card with Open, Select node, the fix (the drawer's `fix_command`, shared), Restore and Copy.
+- **Commands (az1.51).** `compute.pause_all`, `compute.resume_all`, `compute.slowest`, `buffers.pin`, `buffers.copy_row`, `buffers.copy_csv`, `buffers.export_csv`, `buffers.export_json`, `dependencies.fit`, `problems.group`, `problems.clear`, `problems.fix`, besides the ones that already existed (`compute.step`, the selected job's pause and resume, `problems.open`).
+
+### Tests
+
+`frame_strip`, `problem_list`, `buffer_table` and `dag` have unit tests in `prism_inspector_core`, and `tests/dag_read_only.rs` there. In `prism_inspector`: `compute_panel` (7: the strip against `PrismTimings`, a click on a bar, the list, the transport by button and key, the chart readout and budget, the thread rows, goldens), `buffers_panel` (5: the format, go to row, pin, copy and the CSV and JSON files, the unreadable state, 250,000 elements cost the entities of 250, goldens), `dependencies_panel` (4: the grass graph through the read-only canvas with nodes, edges and layout asserted, editing rejected by the model and by a real drag, selection and double click, golden), `problems_panel` (6: empty state, grouping, chips against the model's filter, the card, the swizzle fix, goldens) and `u9_commands`. Goldens added (Comfortable crops): `compute_comfortable_{strip,list,card}`, `buffers_comfortable_{list,table}`, `dependencies_comfortable_canvas`, `problems_comfortable_{list,card}`.
+
+### What differed from the plan
+
+- **The frame strip is GPU only and per frame**, as §5.3 says; the task text's "GPU/CPU timings over the last N frames" has no CPU source (`PrismTimings` has none). The history of N frames is the job's chart. Bead prism-az1.108.
+- **Dependencies nodes show the name; the stage and the kind are in the tooltip and the color.** No ms or state dot on the box (they would redraw the canvas every frame), no dashed border for an inferred stage (the title has ` *`), and the edge's hazard is a port name rather than a hover label. No Tidy button (the layout is Tidy's, once). Port names show `buf6` for a resource (`PrismGraph` has no buffer names). Bead prism-az1.110.
+- **The first-class "pin", "search" and "format" of Buffers are smaller than §5.4**: pin keeps a buffer at the top; search is Go to row (a search of values in a million rows needs a GPU pass); the NaN count is a red info line, with no Go to first. No column resize or visibility, no `Cmd+Shift+C`, `Cmd+G`. Export is the rows in view. Bead prism-az1.109.
+- **The group toggle of Problems uses header rows in the list** (a kit change), not a tree. *Clear resolved* is *Clear*. Bead prism-az1.111.
+- **`ItemRow.tags` carries `HEADER` (bit 31)** instead of a new field, so Materials, Particles and Graphs did not change.
+- **The generic table got `right` and `selected`**, and a table with right-aligned numbers does not stretch its last column.
+- **A job's Details panel opens every category** on each build (a job has four short ones), instead of the "expand modified" rule.
+
+### Remaining differences from the references (honestly)
+
+Against the U4 pages and `inspector_shell.png`: the Compute and Buffers pages have the same list, chips, card and Details look; the frame strip and the chart are new elements without a mockup. In the real window the strip is dominated by the longest job (two visible colors for four jobs); there is no stage legend. The Dependencies canvas is small in the 420 px box for a tall graph (Fit favors the width), and its boxes are the 200 px node of the shader editor with `RAW buf6` rows rather than `node_editor.png`'s typed ports. The Problems card has no marked source line (the diagnostic text is shown as the collector made it). The pictures are 2560 px full windows (about 4 MB each): the zone is the right fifth.
+
+### Scripted checks changed
+
+`grass`: the Graph step no longer reads `GraphView` (retired); it checks that the read-only canvas has a box per node, a wire per edge, and that the whole graph is in the view. It passes with 4 jobs, a 1,000,000-row table, and the dependency canvas `(6 boxes, 10 wires, fits)`. Nothing else changed.
+
+### Gate
+
+See the final report of the session for the commands and results.
+
+### What remains
+
+Beads under prism-az1 (`ux`): .108 (CPU timings, status chip, stage legend, persisted budget), .109 (Buffers viewer gaps), .110 (Dependencies node details), .111 (Problems gaps). prism-az1.51 stays open for Textures (U10) and the VFX timeline (U11).
+
+### Decisions for the author
+
+1. Retiring `widgets::graph_view` and its tests is final for 0.x, or keep a thin shim?
+2. A buffer export writes to `.prism/exports/` in the working directory: acceptable, or ask for a path (a native dialog is not available)?
+3. `serde_json` is a dev-dependency of `prism_inspector_core` (it was already in the lock through Bevy): acceptable?
