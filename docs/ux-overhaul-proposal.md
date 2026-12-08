@@ -1802,7 +1802,7 @@ Session U9 "Compute, Buffers, Dependencies and Problems" (bead prism-az1.11, wit
 
 ### Tests
 
-`frame_strip`, `problem_list`, `buffer_table` and `dag` have unit tests in `prism_inspector_core`, and `tests/dag_read_only.rs` there. In `prism_inspector`: `compute_panel` (7: the strip against `PrismTimings`, a click on a bar, the list, the transport by button and key, the chart readout and budget, the thread rows, goldens), `buffers_panel` (5: the format, go to row, pin, copy and the CSV and JSON files, the unreadable state, 250,000 elements cost the entities of 250, goldens), `dependencies_panel` (4: the grass graph through the read-only canvas with nodes, edges and layout asserted, editing rejected by the model and by a real drag, selection and double click, golden), `problems_panel` (6: empty state, grouping, chips against the model's filter, the card, the swizzle fix, goldens) and `u9_commands`. Goldens added (Comfortable crops): `compute_comfortable_{strip,list,card}`, `buffers_comfortable_{list,table}`, `dependencies_comfortable_canvas`, `problems_comfortable_{list,card}`.
+`frame_strip`, `problem_list`, `buffer_table` and `dag` have unit tests in `prism_inspector_core`, and `tests/dag_read_only.rs` there. In `prism_inspector`: `compute_panel` (7: the strip against `PrismTimings`, a click on a bar, the list, the transport by button and key, the chart readout and budget, the thread rows, goldens), `buffers_panel` (5: the format, go to row, pin, copy and the CSV and JSON files, the unreadable state, 250,000 elements cost the entities of 250, goldens), `dependencies_panel` (4: the grass graph through the read-only canvas with nodes, edges and layout asserted, editing rejected by the model and by a real drag, selection and double click, golden), `problems_panel` (6: empty state, grouping, chips against the model's filter, the card, the swizzle fix, goldens) and `u9_commands`. Golden changed on purpose: `shell_palette` (the palette lists the new commands). Goldens added (Comfortable crops): `compute_comfortable_{strip,list,card}`, `buffers_comfortable_table` (the list is not a golden: its rows follow the buffers a run has), `dependencies_comfortable_canvas`, `problems_comfortable_{list,card}`.
 
 ### What differed from the plan
 
@@ -1824,7 +1824,7 @@ Against the U4 pages and `inspector_shell.png`: the Compute and Buffers pages ha
 
 ### Gate
 
-See the final report of the session for the commands and results.
+`scripts/gate.sh --base cdabb78`, foreground, one config or step at a time: fmt PASS (33 files); clippy PASS in none, inspector, 2d, inspector-2d and debug (first run FAILED: two `too_many_arguments` and a collapsible `if`); doc PASS in none, inspector and 2d (first run failed on a redundant rustdoc link); tests PASS: none 191 suites 1349 tests, inspector 199 suites 1381, 2d 197 suites 1375, inspector-2d 208 suites 1415, debug 198 suites 1376; doctests PASS (none 115, 2d 118); examples PASS: `grass`, `graph_basics`, `material_lab`, `particle_curves`, `vfx_inspector`, `four_styles`, `graph_editor` (inspector), `material2d`, `sprite_game`, `neon_2d` (2d), `material2d` and `vfx_inspector` (inspector-2d), and all 37 of none. The first inspector test run failed on the layout test (a field's `Node` was replaced and lost its height), the palette golden and a golden whose size followed the rows of a list: fixed, then the full step passed. No flake showed.
 
 ### What remains
 
