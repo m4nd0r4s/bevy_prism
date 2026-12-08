@@ -11,7 +11,9 @@ use bevy::ui::IsDefaultUiCamera;
 use bevy::ui_widgets::{Activate, ValueChange};
 use prism_bevy_compat::render::render_resource::{Extent3d, TextureDimension, TextureUsages};
 use prism_gpu::TextureFormat;
-use prism_inspector::panels::textures::{ProbeButton, ProbeField, TexelText, ViewControl};
+use prism_inspector::panels::textures::{
+    ContextViewer, ProbeButton, ProbeField, TexelText, ViewControl,
+};
 use prism_inspector::widgets::{TextureView, ViewKind};
 use prism_inspector::{InspectorPlugin, InspectorUiCommand, Panel};
 use prism_test::GpuTestContext;
@@ -90,7 +92,10 @@ fn read(gpu: &mut GpuTestContext) {
 
 fn views(gpu: &mut GpuTestContext) -> Vec<TextureView> {
     let w = gpu.world_mut();
-    w.query::<&TextureView>().iter(w).cloned().collect()
+    w.query_filtered::<&TextureView, Without<ContextViewer>>()
+        .iter(w)
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -150,7 +155,7 @@ fn textures_panel_shows_arrays_3d_and_reads_gpu_texels() {
         .write_message(InspectorUiCommand::SelectTexture(r32.id()));
     let r32_id = r32.id();
     gpu.update_until("the R32Float viewer", 120, |w| {
-        w.query::<&TextureView>()
+        w.query_filtered::<&TextureView, Without<ContextViewer>>()
             .iter(w)
             .any(|v| v.image.id() == r32_id)
     });
@@ -179,7 +184,10 @@ fn textures_panel_shows_arrays_3d_and_reads_gpu_texels() {
     gpu.world_mut()
         .write_message(InspectorUiCommand::SelectTexture(array.id()));
     gpu.update_until("the array viewer", 120, |w| {
-        let v: Vec<_> = w.query::<&TextureView>().iter(w).collect();
+        let v: Vec<_> = w
+            .query_filtered::<&TextureView, Without<ContextViewer>>()
+            .iter(w)
+            .collect();
         v.len() == 1 && v[0].kind == ViewKind::Array
     });
     gpu.update_n(2);

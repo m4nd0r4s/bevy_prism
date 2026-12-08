@@ -403,14 +403,6 @@ pub(crate) fn select_material(world: &mut World, row: u64) {
     }
 }
 
-pub(crate) fn select_texture(world: &mut World, row: u64) {
-    let model = world.resource::<prism_inspector_core::InspectorModel>();
-    if let Some(t) = model.textures.get(row as usize) {
-        let c = InspectorUiCommand::SelectTexture(t.id);
-        world.write_message(c);
-    }
-}
-
 /// The page a list belongs to (the list's `ItemPicked` selects in that page's panel).
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct PageList(pub Panel);
@@ -480,7 +472,6 @@ pub(crate) fn build(app: &mut App) {
                 vfx::refresh_unsaved.run_if(vfx::vfx_present),
                 vfx::apply_commands.run_if(vfx::vfx_present),
                 (materials::update, materials::sync, materials::sync_save).chain(),
-                textures::update,
                 graph::update,
                 errors::update,
                 save_as::update,
@@ -493,6 +484,7 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(
             Update,
             (
+                textures::update,
                 compute::update,
                 compute::sync,
                 compute::keys,

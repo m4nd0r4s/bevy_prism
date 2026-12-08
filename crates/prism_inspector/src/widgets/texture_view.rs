@@ -16,6 +16,10 @@ pub(crate) struct ViewParams {
     settings: Vec4,
     /// x = layer or slice, y = channels the format has.
     extra: Vec4,
+    /// xy = the texture's uv at the middle of the box, zw = the uv span of the box.
+    xform: Vec4,
+    /// x = luminance, y = repeat, z = nearest texel.
+    mode: Vec4,
 }
 
 /// How a texture is drawn (the material and its texture binding).
@@ -112,6 +116,18 @@ pub struct TextureView {
     pub exposure: f32,
     /// Shows alpha in gray.
     pub alpha_only: bool,
+    /// The texture's uv at the middle of the box (`0.5, 0.5`: centered): the pan.
+    pub center: Vec2,
+    /// How much texture uv the box spans (`1, 1`: the whole texture): the zoom.
+    pub span: Vec2,
+    /// Shows the luminance of the color channels in gray.
+    pub luminance: bool,
+    /// Repeats the texture outside its edges (otherwise the surround is flat).
+    pub tile: bool,
+    /// Reads the nearest texel (crisp texels when zoomed in) instead of filtering.
+    pub nearest: bool,
+    /// A checkerboard behind the transparent texels (otherwise black).
+    pub checker: bool,
 }
 
 impl TextureView {
@@ -127,6 +143,12 @@ impl TextureView {
             mip: 0,
             exposure: 0.0,
             alpha_only: false,
+            center: Vec2::splat(0.5),
+            span: Vec2::ONE,
+            luminance: false,
+            tile: false,
+            nearest: false,
+            checker: true,
         }
     }
 
@@ -139,8 +161,15 @@ impl TextureView {
                 f(self.channels[2]),
                 f(self.channels[3]),
             ),
-            settings: Vec4::new(self.mip as f32, self.exposure, f(self.alpha_only), 1.0),
+            settings: Vec4::new(
+                self.mip as f32,
+                self.exposure,
+                f(self.alpha_only),
+                f(self.checker),
+            ),
             extra: Vec4::new(self.layer as f32, f32::from(self.format_channels), 0.0, 0.0),
+            xform: Vec4::new(self.center.x, self.center.y, self.span.x, self.span.y),
+            mode: Vec4::new(f(self.luminance), f(self.tile), f(self.nearest), 0.0),
         }
     }
 

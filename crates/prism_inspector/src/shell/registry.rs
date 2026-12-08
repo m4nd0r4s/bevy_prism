@@ -821,12 +821,21 @@ fn builtin(r: &mut PageRegistry) {
     );
     r.add_page(
         page(Panel::Textures, "Textures", Group::Textures)
-            .list(list(
-                &["texture", "size", "format"],
-                &[170.0, 90.0],
-                crate::panels::LIST_ROWS,
-                panels::select_texture,
-            ))
+            .list(ListSpec {
+                items: Some(ItemsSpec {
+                    id: "textures.list",
+                    pillar: Pillar::Tools,
+                    chips: panels::textures::list_chips,
+                    visible: 5,
+                    noun: "textures",
+                }),
+                ..list(
+                    &["texture", "size", "format"],
+                    &[170.0, 90.0],
+                    crate::panels::LIST_ROWS,
+                    panels::textures::select_row,
+                )
+            })
             .empty(
                 Icon::Textures,
                 "No textures",

@@ -555,7 +555,7 @@ fn on_hbar_drag(
     let Ok((bar, track)) = bars.get(ev.event_target()) else {
         return;
     };
-    let (Some(from), Ok((mut t, node))) = (bar.drag_from, tables.get_mut(bar.table)) else {
+    let (Some(from), Ok((mut t, _))) = (bar.drag_from, tables.get_mut(bar.table)) else {
         return;
     };
     let track_w = (track.size().x * track.inverse_scale_factor).max(1.0);

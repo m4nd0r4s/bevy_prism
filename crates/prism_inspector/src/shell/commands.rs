@@ -962,6 +962,7 @@ pub(crate) fn register_defaults(app: &mut App) {
 
     cmds.extend(details_commands());
     cmds.extend(compute_page_commands());
+    cmds.extend(crate::panels::textures::commands());
     {
         let mut reg = app
             .world_mut()
