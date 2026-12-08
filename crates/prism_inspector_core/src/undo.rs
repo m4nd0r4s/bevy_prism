@@ -14,6 +14,11 @@
 //! commands that run them ([`InspectorCommand::Undo`](crate::InspectorCommand::Undo), `Redo`,
 //! `UndoTo`) keep it consistent (the unsaved mark of a material).
 //!
+//! A **host application's** documents are the exception: the host owns their stacks (the Studio's
+//! text documents keep invertible text edits, not closures over a `World`), so
+//! [`UndoScope::Host`] names a [`HostHistory`] the host registered ([`HostHistories`]) and the
+//! shell asks it for the labels and the position and tells it to undo, redo or jump.
+//!
 //! A file reload that comes from outside drops the scope's redo steps ([`UndoStack::clear_redo`]),
 //! as the graph does.
 
@@ -39,6 +44,9 @@ pub enum UndoScope {
     Effect(UntypedAssetId),
     /// One open shader graph, by asset path. Its steps live in the graph editor's own history.
     Graph(String),
+    /// A document of a host application, by the id of the [`HostHistory`] that answers for it
+    /// (which stack of the host's it is, is the host's business: usually the focused document).
+    Host(String),
     /// Everything that has no object of its own.
     #[default]
     Global,
@@ -52,8 +60,106 @@ impl UndoScope {
             UndoScope::Particle(_) => "Particle module",
             UndoScope::Effect(_) => "Effect",
             UndoScope::Graph(_) => "Graph",
+            UndoScope::Host(_) => "Document",
             UndoScope::Global => "Global",
         }
+    }
+}
+
+/// A history a host application owns (see the [module](self)): what the shell's `Cmd+Z`,
+/// `Cmd+Shift+Z`, the undo and redo buttons and the History tab need to show and drive it. The
+/// methods get the `World`, so the stack can live wherever the host keeps it (a resource, a
+/// component of the focused document).
+///
+/// ```
+/// use bevy::prelude::*;
+/// use prism_inspector_core::{HistoryView, HostHistory, RegisterHostHistory};
+///
+/// #[derive(Resource, Default)]
+/// struct Doc { steps: Vec<String>, applied: usize }
+///
+/// struct DocHistory;
+/// impl HostHistory for DocHistory {
+///     fn title(&self, _: &World) -> String { "main.ron".into() }
+///     fn view(&self, w: &World) -> HistoryView {
+///         let d = w.resource::<Doc>();
+///         HistoryView { labels: d.steps.clone(), applied: d.applied }
+///     }
+///     fn undo(&self, w: &mut World) { let mut d = w.resource_mut::<Doc>(); d.applied = d.applied.saturating_sub(1); }
+///     fn redo(&self, w: &mut World) { let mut d = w.resource_mut::<Doc>(); d.applied = (d.applied + 1).min(d.steps.len()); }
+/// }
+///
+/// let mut app = App::new();
+/// app.init_resource::<Doc>().register_host_history("studio.doc", DocHistory);
+/// ```
+pub trait HostHistory: Send + Sync + 'static {
+    /// What the History tab calls the history now (the focused document's name).
+    fn title(&self, world: &World) -> String {
+        let _ = world;
+        "Document".to_string()
+    }
+
+    /// The labels, oldest first, and how many are applied.
+    fn view(&self, world: &World) -> HistoryView;
+
+    /// Takes one step back (nothing if there is none).
+    fn undo(&self, world: &mut World);
+
+    /// Takes one step forward (nothing if there is none).
+    fn redo(&self, world: &mut World);
+
+    /// Goes to a position: `applied` steps stay applied. The default undoes or redoes one step at
+    /// a time until [`HostHistory::view`] says it got there (or stops moving); a host that can
+    /// do it in one go (one edit, one reparse) overrides it.
+    fn jump_to(&self, world: &mut World, applied: usize) {
+        for _ in 0..=crate::HISTORY_LIMIT {
+            let at = self.view(world).applied;
+            if at == applied {
+                return;
+            }
+            if at > applied {
+                self.undo(world);
+            } else {
+                self.redo(world);
+            }
+            if self.view(world).applied == at {
+                return;
+            }
+        }
+    }
+}
+
+/// The histories the host application registered, by id ([`UndoScope::Host`]).
+#[derive(Resource, Default, Clone)]
+pub struct HostHistories {
+    map: HashMap<String, Arc<dyn HostHistory>>,
+}
+
+impl HostHistories {
+    /// Registers (or replaces) the history `id`.
+    pub fn register(&mut self, id: impl Into<String>, history: impl HostHistory) {
+        self.map.insert(id.into(), Arc::new(history));
+    }
+
+    /// The history `id`.
+    pub fn get(&self, id: &str) -> Option<Arc<dyn HostHistory>> {
+        self.map.get(id).cloned()
+    }
+}
+
+/// `App::register_host_history`.
+pub trait RegisterHostHistory {
+    /// Registers the history `id` (see [`HostHistory`]); the shell uses it for the pages that
+    /// name it.
+    fn register_host_history(&mut self, id: &str, history: impl HostHistory) -> &mut Self;
+}
+
+impl RegisterHostHistory for App {
+    fn register_host_history(&mut self, id: &str, history: impl HostHistory) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<HostHistories>()
+            .register(id, history);
+        self
     }
 }
 
@@ -252,6 +358,13 @@ impl UndoStack {
 /// The history of `scope` as the History tab shows it: the stack's own steps, or for a graph the
 /// labels of the editor's `History<Graph>`.
 pub fn history_view(world: &World, scope: &UndoScope) -> HistoryView {
+    if let UndoScope::Host(id) = scope {
+        return world
+            .get_resource::<HostHistories>()
+            .and_then(|h| h.get(id))
+            .map(|h| h.view(world))
+            .unwrap_or_default();
+    }
     view_in(
         world.get_resource::<UndoStack>(),
         world.get_resource::<crate::GraphEditor>(),
@@ -259,7 +372,8 @@ pub fn history_view(world: &World, scope: &UndoScope) -> HistoryView {
     )
 }
 
-/// [`history_view`] for a system that has the two resources as parameters.
+/// [`history_view`] for a system that has the two resources as parameters (a host's history
+/// needs the `World`: it reads as empty here, use [`history_view`]).
 pub fn view_in(
     stack: Option<&UndoStack>,
     editor: Option<&crate::GraphEditor>,

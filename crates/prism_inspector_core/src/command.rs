@@ -681,6 +681,22 @@ fn run_undo(
     target: Option<usize>,
     forward: bool,
 ) {
+    if let UndoScope::Host(id) = scope {
+        // A host's document: its stack is the host's own.
+        let Some(history) = world
+            .get_resource::<crate::HostHistories>()
+            .and_then(|h| h.get(id))
+        else {
+            warn!("prism_inspector: no host history {id:?} is registered");
+            return;
+        };
+        match (target, forward) {
+            (Some(applied), _) => history.jump_to(world, applied),
+            (None, false) => history.undo(world),
+            (None, true) => history.redo(world),
+        }
+        return;
+    }
     if let UndoScope::Graph(path) = scope {
         // The graph keeps its own history: the editor's `Undo` and `Redo` steps.
         let (want, current) = {

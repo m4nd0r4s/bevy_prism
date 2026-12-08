@@ -69,7 +69,10 @@ pub use preview::{
     orbit_transform, orbit_transform_at,
 };
 pub use refresh::HISTORY;
-pub use undo::{HistoryView, UndoOp, UndoScope, UndoStack, history_view, view_in};
+pub use undo::{
+    HistoryView, HostHistories, HostHistory, RegisterHostHistory, UndoOp, UndoScope, UndoStack,
+    history_view, view_in,
+};
 
 /// Enables the inspector: the model is updated every frame, Prism's GPU timings stay enabled
 /// and the pipelines are copied from the render world every frame.
@@ -237,6 +240,7 @@ impl Plugin for InspectorCorePlugin {
             .init_resource::<InspectorEnabled>()
             .init_resource::<InspectorState>()
             .init_resource::<UndoStack>()
+            .init_resource::<HostHistories>()
             .init_resource::<MaterialPreview>()
             .init_resource::<PreviewStyle>()
             .init_resource::<ErrorLog>()
