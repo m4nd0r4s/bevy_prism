@@ -588,13 +588,11 @@ fn host_status_items_are_ordered_busy_ones_spin_and_an_idle_set_is_free() {
     // item's text component is not touched.
     let text = {
         let w = ui.world_mut();
-        let e = w
-            .query::<(Entity, &Text)>()
+        w.query::<(Entity, &Text)>()
             .iter(w)
             .find(|(_, t)| t.0 == "second")
             .map(|(e, _)| e)
-            .unwrap();
-        e
+            .unwrap()
     };
     let changed = |ui: &UiDriver| {
         ui.world()

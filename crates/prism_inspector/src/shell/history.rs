@@ -100,6 +100,7 @@ fn stem(path: &str) -> String {
 }
 
 /// Keeps [`HistoryState`] in step with the page and the stacks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn track(
     ui: Res<InspectorUi>,
     vfx: Option<Res<VfxSnapshot>>,

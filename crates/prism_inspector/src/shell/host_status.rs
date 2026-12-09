@@ -406,6 +406,7 @@ fn apply_static(
 
 /// Makes, updates and removes the entities of the host's items. Runs when [`HostStatus`] really
 /// changed (or the bar was made again).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_items(
     status: Res<HostStatus>,
     ui: Res<InspectorUi>,
