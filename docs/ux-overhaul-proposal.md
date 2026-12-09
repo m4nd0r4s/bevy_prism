@@ -1849,3 +1849,37 @@ Beads under prism-az1 (`ux`): .108 (CPU timings, status chip, stage legend, pers
 1. Retiring `widgets::graph_view` and its tests is final for 0.x, or keep a thin shim?
 2. (Answered: `.prism/exports/` is fine if the toast shows the full path with an *Open* action; the export toast shows the full path and has an *Open* action, the editor command.)
 3. `serde_json` is a dev-dependency of `prism_inspector_core` (it was already in the lock through Bevy): acceptable?
+
+## Deviations (U8t)
+
+Session U8t "Studio hooks II" (bead prism-az1.118, priority 0, before the rest of U10). The author asked for it after Prism Studio S2 (Studio beads nq1.41, .42, .43, .51, plus nq1.52 for toasts). The U10 commits `214e036`..`9ec2426` were already on the branch; U10 itself is not continued here. The session agent ran out of quota after its fourth commit, so the coordinator finished the gate and these notes.
+
+### What was built
+
+- **Host status items** (nq1.41): the `HostStatus` resource with `StatusItem { id, text, icon, tone (Neutral, Ok, Warning, Error, Busy with a spinner), tooltip, order, click (opens a Panel, runs a palette command, or only the StatusItemClicked message) }`, in the middle of the status bar. Change-detected through `HostStatus::generation`: setting the same item every frame costs a comparison, and only a busy item's spinner asks for redraws. See guide §"Host status items".
+- **Host undo** (nq1.42): `UndoScope::Host(id)` and a `HostHistory` trait the shell queries (`title`, `view` returns labels and how many are applied, `undo`, `redo`, and `jump_to` with a default). It is registered with `register_host_history(id, impl HostHistory)`, and a page names its scope with `Page::history(id)`. It is a trait and not closures because the Studio's `DocUndo` keeps invertible text edits that must not drift from the file: the host keeps its representation and its limits, and the shell keeps one path (keys, palette, buttons, toasts, History tab) for every scope.
+- **Tab overflow** (nq1.43): the tabs that do not fit leave the strip for a "..." button at its end that opens a menu of them with their `Ctrl+N`. The active tab always shows, and the button carries a dot when a hidden tab has a badge. It is a menu, not horizontal scroll, as the author preferred.
+- **Wake diagnostics** (nq1.51): `PRISM_WAKE_LOG=1` (or `wake::WakeLogPlugin`) logs once a second what asked for frames: window events, device events, `RequestRedraw` and its sources, resources and UI components changed. A busy second gets a `warn!` that names the likely cause. A test shows that an idle open shell with a toast, a progress toast, a tooltip and a drawer asks for no redraw, so the shell is not the cause of the Studio's 80 fps idle launches. The likely suspect the log names is device `MouseMotion` under a reactive loop (`react_to_device_events: false`). This is to be confirmed on the Studio side with the log.
+- **Toast placement** (nq1.52, prism-az1.124): `ToastPlacement::{BesideZone (the default), InsideZone}`. `InsideZone` puts the toast host at the zone's bottom right, above the status bar and an open drawer.
+
+### Fixed on the way (found by this session's gate)
+
+- **Tests launched the real editor.** The U10 `material_links` test clicked the shader link and `OpenInEditor` ran `code -g`, which opened VS Code during the gate and created an empty `crates/prism_inspector/assets/materials/look.wesl`. A new `ExternalEditor { enabled }` resource stops this: test rigs insert it disabled, and `PRISM_EDITOR=none` also disables the editor.
+- **The palette lost its focus on `Tab`.** `Tab` completed the text and also reached the tab navigation of the page behind, which focused the Details search, so the next keys were typed there. The palette now takes the focus back after `Tab` and after a run that stays open (`Shift+Enter`).
+- **The `shell_palette` golden showed the search time in ms** (prism-az1.90), so it failed at random. `PaletteTiming(false)` hides the time in test rigs, and the golden was rewritten once.
+
+### Gate (`scripts/gate.sh --base 395af63`)
+
+| Config | Step | Result |
+|---|---|---|
+| all | fmt | PASS (44 files) |
+| none, inspector, 2d, inspector-2d | clippy | PASS |
+| none, inspector | doc | PASS |
+| inspector | tests | 202 suites, 1407 tests, **2 failed**: `material_links::used_by_lists_the_users_and_selects_one_in_the_scene` and `material_links::dragging_the_card_onto_an_object_assigns_the_material`. Both are U10 tests, and both fail on the projection of a scene entity to the screen (`selected [550, 380] for an entity at [47, -2.3]`). They are left to the U10 decision. |
+
+The other configs' test steps and the examples were not run in this session.
+
+### What remains
+
+- U10's two `material_links` failures, with the U10 decision.
+- Confirming the cause of nq1.51 with `PRISM_WAKE_LOG=1` in the Studio.
