@@ -1020,3 +1020,23 @@ fn an_idle_shell_with_toasts_and_tooltips_never_requests_a_redraw() {
     ui.wait_frames(120);
     assert_eq!(ui.world().resource::<Asked>().0, 0);
 }
+
+#[test]
+fn a_host_puts_the_toasts_inside_the_zone() {
+    use prism_inspector::shell::ToastPlacement;
+    use prism_inspector::widgets::kit::ToastAnchor;
+    let Some(mut ui) = rig("toasts_inside", Arc::new(AtomicUsize::new(0))) else {
+        return;
+    };
+    open(&mut ui);
+    ui.wait_frames(4);
+    // The default: beside the zone, over the scene.
+    let beside = *ui.world().resource::<ToastAnchor>();
+    assert!(beside.right > 300.0, "beside the zone: {beside:?}");
+    // The host asks for them inside the zone: the host moves at the window's right edge.
+    ui.world_mut().insert_resource(ToastPlacement::InsideZone);
+    ui.wait_frames(2);
+    let inside = *ui.world().resource::<ToastAnchor>();
+    assert_eq!(inside.right, 12.0);
+    assert_eq!(inside.bottom, beside.bottom, "still above the status bar");
+}

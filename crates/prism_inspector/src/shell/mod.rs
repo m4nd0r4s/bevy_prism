@@ -60,6 +60,21 @@ pub use registry::{
 
 use crate::widgets::kit::{KitGate, ToastAnchor, Toasts};
 
+/// Where the shell stacks its toasts. A host whose document area sits left of the zone (the
+/// Studio) sets [`ToastPlacement::InsideZone`] so toasts do not cover the document.
+///
+/// ```ignore
+/// app.insert_resource(ToastPlacement::InsideZone);
+/// ```
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToastPlacement {
+    /// Over the scene, just left of the zone (the default): the zone's content stays visible.
+    #[default]
+    BesideZone,
+    /// Inside the zone, at its bottom right, above the status bar (and above an open drawer).
+    InsideZone,
+}
+
 /// Brackets the inspector's own systems (the shell's chain, the panels' updates, the kit's
 /// per-frame systems) so the status bar can say what they cost: `Begin` stamps the clock, `End`
 /// adds the time since (`UiCost`). The span is wall clock from the first to the last of them, so
@@ -576,6 +591,7 @@ pub(crate) fn build_plugin(app: &mut App) {
         .init_resource::<ShellState>()
         .init_resource::<ShellMetrics>()
         .init_resource::<ToastAnchor>()
+        .init_resource::<ToastPlacement>()
         .init_resource::<commands::CommandRegistry>()
         .init_resource::<palette::PaletteState>()
         .init_resource::<popovers::NotificationLog>()

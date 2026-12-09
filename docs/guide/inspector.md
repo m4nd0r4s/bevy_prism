@@ -181,6 +181,18 @@ fn plugin(app: &mut App) {
 - **Why a trait and not closures.** `UndoStack` is a resource of `World` closures keyed by a closed enum of inspector objects; a Studio document keeps text edits that are inverted, which cannot drift from the file. A source the shell *queries* (labels, position, undo, redo, jump) lets the host keep its representation, its limits (the Studio keeps 100 steps like Prism) and its gestures. `UndoScope::Host(id)` is the same scope in `InspectorCommand::{Undo, Redo, UndoTo}` and in `HistoryState`, so the keys, the palette's `Undo ...` and `Redo ...`, the buttons, the toasts and scripts take one path whatever the scope.
 - The keys follow the rules of §1.4 (not while a text is being edited). The host's stack is untouched by pages that do not name it, and Prism's stacks by pages that do. `HistoryState` tracks the host's stack with the world (`view`/`title` are called every frame while the page is open: keep them cheap).
 
+### Toast placement
+
+By default the shell stacks its toasts over the scene, just left of the zone, so the zone's content stays visible. A host whose document area is left of the zone (the Studio) moves them inside the zone, at its bottom right, still above the status bar and an open drawer:
+
+```rust
+use prism_inspector::shell::ToastPlacement;
+
+app.insert_resource(ToastPlacement::InsideZone); // default: ToastPlacement::BesideZone
+```
+
+It can change at any time; the toast host moves on the next frame. With the zone maximized both placements are the same.
+
 ### Wake diagnostics: what keeps the loop drawing
 
 A reactive host (`WinitSettings::desktop_app()`) draws a frame only when something asks: a window event, a device event, a user event (a thread's `WakeUp`), a `RequestRedraw` or the timeout. An idle application that draws 80 frames a second has *something* asking each frame. Run it with **`PRISM_WAKE_LOG=1`** (or add `prism_inspector::wake::WakeLogPlugin { frames: false }`; `PRISM_WAKE_LOG=frames` also prints one line per frame) and once a second the log says:

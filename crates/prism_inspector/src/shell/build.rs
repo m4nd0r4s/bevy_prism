@@ -545,6 +545,7 @@ pub(crate) fn sync_layout(
     layout: Res<ShellLayout>,
     mut metrics: ResMut<ShellMetrics>,
     mut anchor: ResMut<ToastAnchor>,
+    placement: Res<super::ToastPlacement>,
     computed: Query<&ComputedNode>,
     mut nodes: Query<&mut Node>,
     mut colors: Query<&mut BackgroundColor>,
@@ -621,7 +622,7 @@ pub(crate) fn sync_layout(
         }
     }
     let want = ToastAnchor {
-        right: if layout.maximized {
+        right: if layout.maximized || *placement == super::ToastPlacement::InsideZone {
             12.0
         } else {
             metrics.zone_width + 12.0
