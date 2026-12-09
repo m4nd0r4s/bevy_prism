@@ -837,6 +837,11 @@ fn spawn_slot(c: &mut Commands, theme: &PrismTheme, list: Entity, i: usize) -> S
     }
 }
 
+/// Whether the palette's footer shows the search time (`3 results · 0.4 ms`). Absent means
+/// shown. Test rigs hide it so a golden does not depend on the machine's speed.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct PaletteTiming(pub bool);
+
 // ---- results ------------------------------------------------------------------------------------
 
 /// The rows for the state: the contextual group, the recents and most used (empty query), or the
@@ -1008,6 +1013,7 @@ fn refresh(world: &mut World) {
     };
     let theme = world.resource::<PrismTheme>().clone();
     let prefs = world.resource::<UiPrefs>().clone();
+    let show_ms = world.get_resource::<PaletteTiming>().is_none_or(|t| t.0);
     if world.resource::<PaletteState>().dirty {
         let mut st = world.resource_mut::<PaletteState>();
         st.dirty = false;
@@ -1095,12 +1101,16 @@ fn refresh(world: &mut World) {
             if st.results == 0 && !st.query.trim().is_empty() {
                 "no results".to_string()
             } else {
-                format!(
-                    "{} result{} · {:.1} ms",
+                let n = format!(
+                    "{} result{}",
                     st.results,
-                    if st.results == 1 { "" } else { "s" },
-                    st.search_ms
-                )
+                    if st.results == 1 { "" } else { "s" }
+                );
+                if show_ms {
+                    format!("{n} · {:.1} ms", st.search_ms)
+                } else {
+                    n
+                }
             },
             st.filter.unwrap_or(Filter::All),
             st.query.is_empty(),
@@ -1434,6 +1444,11 @@ fn complete(world: &mut World) {
         e.editor_mut().set_text(&title);
         e.queue_edit(bevy::text::TextEdit::TextEnd(false));
     }
+    // `Tab` also reaches the tab navigation of the page behind (the Details search took the
+    // focus, and the next keys typed into it): the palette keeps its input focused.
+    world
+        .resource_mut::<InputFocus>()
+        .set(input, FocusCause::Navigated);
 }
 
 /// Runs the highlighted command and closes the palette (`keep_open` keeps it).
@@ -1476,6 +1491,13 @@ pub fn run_selected(world: &mut World, keep_open: bool) {
     if keep_open {
         let mut st = world.resource_mut::<PaletteState>();
         st.dirty = true;
+        // The command may have moved the focus (a setting that rebuilds the panels): the
+        // palette stays open to be typed in, so its input takes the focus back.
+        if let Some(i) = st.input() {
+            world
+                .resource_mut::<InputFocus>()
+                .set(i, FocusCause::Navigated);
+        }
     }
 }
 

@@ -490,14 +490,16 @@ fn the_arrows_tab_shift_enter_and_a_missing_match() {
     ui.wait_frames(4);
     assert!(palette_open(&ui), "Shift+Enter keeps the palette open");
     // Nothing matches: the row says so and what to try.
-    for _ in 0..24 {
+    // (Tab completed a long title: clear all of it.)
+    for _ in 0..64 {
         ui.key(KeyCode::Backspace);
     }
-    ui.type_text("zzzqqq");
+    ui.type_text("qzqzqzqz");
     ui.wait_frames(3);
     let st = ui.world().resource::<PaletteState>();
+    assert_eq!(st.query(), "qzqzqzqz");
     assert!(
-        matches!(st.rows().first(), Some(Row::NoMatch(q)) if q == "zzzqqq"),
+        matches!(st.rows().first(), Some(Row::NoMatch(q)) if q == "qzqzqzqz"),
         "{:?}",
         st.rows()
     );
