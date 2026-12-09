@@ -155,7 +155,9 @@ impl UiDriver {
             .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame))
             // A test never launches the user's editor (`code -g` opened VS Code, which created
             // the asset file it was asked to open).
-            .insert_resource(prism_inspector_core::ExternalEditor { enabled: false });
+            .insert_resource(prism_inspector_core::ExternalEditor { enabled: false })
+            // The palette's search time differs between runs: no golden depends on it.
+            .insert_resource(crate::shell::palette::PaletteTiming(false));
         // The kit (its observers and systems), and a clipboard that stays in the process.
         if !app.is_plugin_added::<crate::widgets::kit::KitPlugin>() {
             app.add_plugins(crate::widgets::kit::KitPlugin);
