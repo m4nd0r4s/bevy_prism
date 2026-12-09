@@ -57,7 +57,9 @@ use bevy::prelude::*;
 use prism_bevy_compat::render::ShaderBuffer;
 use prism_debug::{DebugReports, NanReport, PixelReport, ThreadReport};
 
-pub use command::{CommandOutcome, InspectorCommand, InspectorPaused, editor_command, set_field};
+pub use command::{
+    CommandOutcome, ExternalEditor, InspectorCommand, InspectorPaused, editor_command, set_field,
+};
 pub use errors::{ErrorLog, owner_of_label};
 pub use graph::{GraphEditor, NodesPanelCommand};
 pub use history::{HISTORY_LIMIT, History};

@@ -354,8 +354,16 @@ pub(crate) fn reset_values(
         .collect())
 }
 
-/// The editor command for `file:line:col` (`$PRISM_EDITOR` with `{file}`, `{line}`, `{col}`;
-/// default `code -g {file}:{line}:{col}`).
+/// Whether [`InspectorCommand::OpenInEditor`] launches the external editor. Absent means
+/// enabled. Test rigs insert it disabled; `PRISM_EDITOR=none` also disables it.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ExternalEditor {
+    /// `false`: the command reports the path and launches nothing.
+    pub enabled: bool,
+}
+
+/// The external editor's command line for `file` at `line:col`: `PRISM_EDITOR` with `{file}`,
+/// `{line}` and `{col}` replaced, or `code -g {file}:{line}:{col}`.
 pub fn editor_command(file: &std::path::Path, line: u32, col: u32) -> Vec<String> {
     let template =
         std::env::var("PRISM_EDITOR").unwrap_or_else(|_| "code -g {file}:{line}:{col}".into());
@@ -999,6 +1007,13 @@ fn apply(world: &mut World, state: &mut InspectorState, c: InspectorCommand) {
         InspectorCommand::OpenInEditor { file, line, col } => {
             let path = disk_path(&file);
             let cmd = editor_command(&path, line, col);
+            let enabled = world
+                .get_resource::<ExternalEditor>()
+                .is_none_or(|e| e.enabled);
+            if !enabled || cmd.first().is_some_and(|b| b == "none") {
+                outcome(state, Ok(format!("editor disabled: {}", path.display())));
+                return;
+            }
             let r = cmd
                 .split_first()
                 .ok_or_else(|| "PRISM_EDITOR is empty".to_string())

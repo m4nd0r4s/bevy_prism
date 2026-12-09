@@ -152,7 +152,10 @@ impl UiDriver {
         // Feathers, our theme and the fonts: the same look as the inspector's.
         app.add_plugins(crate::theme::PrismThemePlugin::default())
             .insert_resource(UiScale(cfg.dpr))
-            .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame));
+            .insert_resource(TimeUpdateStrategy::ManualDuration(cfg.frame))
+            // A test never launches the user's editor (`code -g` opened VS Code, which created
+            // the asset file it was asked to open).
+            .insert_resource(prism_inspector_core::ExternalEditor { enabled: false });
         // The kit (its observers and systems), and a clipboard that stays in the process.
         if !app.is_plugin_added::<crate::widgets::kit::KitPlugin>() {
             app.add_plugins(crate::widgets::kit::KitPlugin);
