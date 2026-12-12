@@ -372,3 +372,56 @@ fn the_textures_page_goldens() {
         tol,
     );
 }
+
+/// A texture selected from outside (a pixel picked in the scene, a link) that is below the fold of
+/// the list scrolls into the list's window, and the list reads `Image#2` before `Image#10`.
+#[test]
+fn a_selected_texture_below_the_fold_is_revealed_and_names_sort_naturally() {
+    use prism_inspector::widgets::kit::ItemList;
+    let Some((mut ui, _)) = rig("textures_reveal", 440.0) else {
+        return;
+    };
+    let ids: Vec<AssetId<Image>> = (0..14)
+        .map(|_| {
+            let h = ui
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(gradient());
+            let id = h.id();
+            std::mem::forget(h);
+            id
+        })
+        .collect();
+    ui.wait_frames(30);
+    let names: Vec<String> = ui
+        .world()
+        .resource::<InspectorModel>()
+        .textures
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
+    let num = |n: &String| n.trim_start_matches("Image#").parse::<u32>().ok();
+    let order: Vec<u32> = names.iter().filter_map(num).collect();
+    assert!(
+        order.windows(2).all(|w| w[0] <= w[1]),
+        "Image#N in numeric order: {names:?}"
+    );
+    let last = ids[13];
+    ui.world_mut()
+        .write_message(InspectorUiCommand::SelectTexture(last));
+    ui.wait_frames(20);
+    let list = ui
+        .world()
+        .resource::<InspectorUi>()
+        .list(Panel::Textures)
+        .expect("the list");
+    let l = ui.world().get::<ItemList>(list).expect("a list").clone();
+    let row = l.selected.expect("a selection");
+    let pos = l.filtered().iter().position(|&i| i == row).unwrap();
+    assert!(
+        pos >= l.first && pos < l.first + l.visible,
+        "row {pos} in the window {}..{}",
+        l.first,
+        l.first + l.visible
+    );
+}

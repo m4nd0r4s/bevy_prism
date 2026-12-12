@@ -113,6 +113,26 @@ impl ItemList {
         if self.selected != selected {
             self.selected = selected;
             self.dirty = true;
+            self.reveal_selected();
+        }
+    }
+
+    /// Scrolls the window so the selected row is in it (the host selected something below the
+    /// fold: a texture picked from the scene, an error opened from a toast).
+    fn reveal_selected(&mut self) {
+        let Some(sel) = self.selected else {
+            return;
+        };
+        if self.visible == 0 {
+            return;
+        }
+        let Some(pos) = self.filtered().iter().position(|&i| i == sel) else {
+            return;
+        };
+        if pos < self.first {
+            self.first = pos;
+        } else if pos >= self.first + self.visible {
+            self.first = pos + 1 - self.visible;
         }
     }
 

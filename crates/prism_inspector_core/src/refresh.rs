@@ -642,9 +642,62 @@ fn buffers(world: &World, state: &InspectorState) -> Vec<BufferEntry> {
             .is_empty()
             .cmp(&a.consumers.is_empty())
             .reverse()
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| natural_cmp(&a.name, &b.name))
     });
     out
+}
+
+/// Names in the order a person reads them: `Image#2` before `Image#10` (digit runs compare as
+/// numbers).
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (a.peek().copied(), b.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                    let mut n = String::new();
+                    while let Some(c) = it.next_if(char::is_ascii_digit) {
+                        n.push(c);
+                    }
+                    n.trim_start_matches('0').to_string()
+                };
+                let (x, y) = (run(&mut a), run(&mut b));
+                let o = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return x.cmp(&y);
+                }
+                a.next();
+                b.next();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod natural_tests {
+    use super::natural_cmp;
+
+    #[test]
+    fn digit_runs_compare_as_numbers() {
+        let mut v = vec![
+            "Image#10", "Image#2", "Image#0", "Image#20", "Image#1", "a.png",
+        ];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            v,
+            [
+                "Image#0", "Image#1", "Image#2", "Image#10", "Image#20", "a.png"
+            ]
+        );
+    }
 }
 
 fn textures(world: &World) -> Vec<TextureEntry> {
@@ -700,7 +753,7 @@ fn textures(world: &World) -> Vec<TextureEntry> {
         b.consumers
             .len()
             .cmp(&a.consumers.len())
-            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| natural_cmp(&a.name, &b.name))
     });
     out
 }
