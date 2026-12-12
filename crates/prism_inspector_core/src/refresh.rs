@@ -657,7 +657,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (None, _) => return std::cmp::Ordering::Less,
             (_, None) => return std::cmp::Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+                let run = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
                     let mut n = String::new();
                     while let Some(c) = it.next_if(char::is_ascii_digit) {
                         n.push(c);
@@ -678,25 +678,6 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                 b.next();
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod natural_tests {
-    use super::natural_cmp;
-
-    #[test]
-    fn digit_runs_compare_as_numbers() {
-        let mut v = vec![
-            "Image#10", "Image#2", "Image#0", "Image#20", "Image#1", "a.png",
-        ];
-        v.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(
-            v,
-            [
-                "Image#0", "Image#1", "Image#2", "Image#10", "Image#20", "a.png"
-            ]
-        );
     }
 }
 
@@ -805,3 +786,22 @@ pub(crate) fn gpu_written(img: &Image) -> bool {
 
 /// Per-job time history.
 pub(crate) type History = HashMap<Entity, VecDeque<f32>>;
+
+#[cfg(test)]
+mod natural_tests {
+    use super::natural_cmp;
+
+    #[test]
+    fn digit_runs_compare_as_numbers() {
+        let mut v = vec![
+            "Image#10", "Image#2", "Image#0", "Image#20", "Image#1", "a.png",
+        ];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            v,
+            [
+                "Image#0", "Image#1", "Image#2", "Image#10", "Image#20", "a.png"
+            ]
+        );
+    }
+}
