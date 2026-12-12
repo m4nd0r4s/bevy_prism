@@ -71,10 +71,11 @@ fn setup(world: &mut World) {
     let handle = world.resource_mut::<Assets<Look>>().add(Look::default());
     world.insert_resource(Keep(handle));
     // The host's layout: its own bar on the left, its own slot for the panel on the right.
+    let theme = world.resource::<prism_inspector::theme::PrismTheme>().clone();
     let root = world.spawn(Node { width: percent(100), height: percent(100), ..default() }).id();
     world.spawn((
         Node { width: px(200), padding: UiRect::all(px(12)), ..default() },
-        BackgroundColor(Color::srgb(0.1, 0.1, 0.14)),
+        BackgroundColor(theme.color(prism_inspector::theme::token::SURFACE_CANVAS)),
         Text::new("Host chrome\n(not Prism's)"),
         ChildOf(root),
     ));
@@ -86,7 +87,7 @@ fn setup(world: &mut World) {
                 flex_direction: FlexDirection::Column,
                 ..default()
             },
-            BackgroundColor(Color::srgb(0.13, 0.13, 0.17)),
+            BackgroundColor(theme.color(prism_inspector::theme::token::SURFACE_BASE)),
             HostSlot,
             ChildOf(root),
         ))
