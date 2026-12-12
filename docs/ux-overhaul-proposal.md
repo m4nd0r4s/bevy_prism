@@ -1883,3 +1883,42 @@ The other configs' test steps and the examples were not run in this session.
 
 - U10's two `material_links` failures, with the U10 decision.
 - Confirming the cause of nq1.51 with `PRISM_WAKE_LOG=1` in the Studio.
+
+## Deviations (U10)
+
+Session U10 "Textures, pixel inspector, debug views" (bead prism-az1.12) plus three Studio items (prism-az1.126, .127, .129). Pictures are in [`docs/ux/img/u10/`](ux/img/u10/): `grass_*` from the real `grass` window (against [`u9/grass_buffers.png`](ux/img/u9/grass_buffers.png) and the U4 pages), `rig_*` from the test rigs.
+
+### What was built
+
+The first U10 agent (six commits, `214e036`..`9ec2426`; it died before its gate, pictures review and this section):
+
+- **Buffers columns (az1.112, `214e036`).** The table fits its columns to their values, ends a long cell with an ellipsis and scrolls sideways (the U9 picture had `vec3` positions losing their first component under the `#` column).
+- **Textures page (`d22125c`).** On the kit: a list with chips (2D, Volumes, Targets), a viewer with zoom and pan, channel solo (R G B A RGB Lum), checker, tile, exposure with Fit EV, mip and layer pickers, a pixel context (CPU or GPU read) and a texel field; the commands.
+- **Pixel card, pins and eyedropper (`5ea265c`, az1.39).** A card for the selected scene pixel (linear, sRGB, HSV, depth, normal, material, shader variant, instance, fragments) with a pin history; the eyedropper request is answered with the scene pixel and the color swatch is a drag source; one legend card per debug view mode.
+- **Materials links (`f96077e`, az1.57).** The shader path opens the editor, "Used by" lists the entities with *Select in scene*, and a drag from the card assigns the material to the object under the pointer.
+- **grass U10 phase (`901bd2d`, `9ec2426`).** The script drives the viewer, the pixel card, the legends and the links; pictures and guides; "Used by" counts instanced draws.
+
+This session:
+
+- **The two `material_links` failures** (`8c504a7`). Root cause: the **test helper and the product shared one wrong assumption**. The material card's preview has a 3D camera of its own (a 94 px image target, `order: -100`, kit `PreviewEntity`). `screen_of` took the first `Camera3d` in the world, which was the preview camera (`[47, -2.3]`), while the product, sorted by order, selected `[550, 380]` on the scene camera, which was right. The drop target used the same camera list: with the preview camera active, a point could be resolved through it. `cameras()` in `material_links.rs` now excludes `PreviewEntity`, and the helper does too. Assertions untouched.
+- **az1.127, `PrismAssetReloaded`** (`8d2b992`). One `Message` per reload in `prism_asset` (so a game without the inspector gets it): `{ path, kind: SurfaceMaterial | Shader | Vfx | Graph, result: Result<(), String> }`. Material: the existing reload tracker; Shader and Graph: the shader gate's report (accepted is `Ok`, rolled back is `Err`) or, for an unprotected shader, the `Modified` event (the gate's own rollback echo is swallowed); VFX: `prism_vfx`; failed loads of any of these files: Bevy's `UntypedAssetLoadFailedEvent`, deduplicated (Bevy retries a failed reload with another loader). Guide section in `docs/guide/materials.md`. Tests: `prism_asset/tests/reload_signal.rs` (material ok, parse error, fix; shader rejected and accepted), `graph_hot.rs` (graph error and fix), `prism_vfx/tests/reload_signal.rs`.
+- **az1.129, ErrorLog owners** (`bf00a3e`). `remove_by_owner`, `remove_where(owner, severity)`, `remove_by_source`, `resolve(&ErrorKey)`, `push_with(entry, severity)`, `ErrorEntry::host(owner, message)` and `ErrorEntry::key()`; `clear`, `push` and `entries` are unchanged. Severity is stored beside the entries (`ErrorLog::severities`, `InspectorModel::error_severities`), so `ErrorEntry` kept its fields; Problems shows a host warning as a warning row. Tests: six unit tests in `errors.rs`, and `problems_panel`: a host clears its two entries and Problems and the tab badge go from 6 to 4, a Prism shader error survives, then goes when its file reloads (badge 2, then gone).
+- **az1.126, Problems keeps a fixed error** (`bf00a3e`). The log now forgets what is fixed: a Shader or Asset entry when `PrismAssetReloaded` says its file reloaded `Ok`, and a Pipeline entry when every pipeline of its owner is `Ok` (the "shader not loaded" a pipeline reports while its shader loads). Test `inspector_core_shader_error_is_resolved_when_the_shader_compiles_again`: break, fix with another text, break, fix with the exact old text (an undo); the model's errors are empty each time (Problems and the badge are functions of it).
+- **From the pictures review** (`207d005`): a list scrolls to a selection made from outside (the Textures list showed `Image#0..#20` while `Image#9` was selected below the fold), and texture and buffer names sort naturally (`Image#2` before `Image#10`). The textures golden no longer shows the font atlas count or the image index, which changed with the features (it failed in the `2d` config).
+
+### Budgets (release, M4 Pro, `PRISM_UI_BENCH=1`, grass)
+
+Closed 1.94 ms. **Textures page: +272 entities, first three frames 3.61 ms, open idle 2.76 ms, +0.82 ms over closed (budget +0.9).** For reference in the same run: Materials +0.94, Compute +0.82, Buffers +0.77, Graph +0.75, Problems +0.60, Nodes +0.69. The machine was busier than in U9, so the older pages read higher than the U9 table.
+
+### Pictures against U4 and U9
+
+Looked at all 21. Better than before: the Buffers table (U9 `grass_buffers.png` had `-31.9578` cut under the `#` column; now clean with a sideways scrollbar), the pixel card (a real card with a pin and a history) and the legend card (readable on the white Overdraw and the pink Normal views). Same as U4: list, chips, card and Details look. Gaps, honestly: (1) the Material id view colors only Prism materials (the ground and trees stay lit, the legend does not say so); (2) the code material has "no preview: the material does not exist..." in the Materials card, as before; (3) the "Font atlases N" chip sits among the texture's own chips and reads like a property of it; (4) the Textures viewer shows a grey letterbox around a 16:9 image at Fit; (5) no thumbnail column or histogram yet (az1.113). `grass_textures.png` was retaken after the reveal fix; the others were checked against a fresh run and kept.
+
+### Gate (`scripts/gate.sh --base 395af63`, foreground, by config and step)
+
+fmt PASS (58 files). Tests: none 196 suites 1391 tests, inspector 204 / 1423, 2d 202 / 1417, inspector-2d 213 / 1457, debug 203 / 1418, all 0 failed. Doctests: none 118, 2d 121 PASS. Clippy PASS in none, inspector, 2d, inspector-2d and debug (first none run FAILED: an unneeded `mut` and a test module before items in `refresh.rs`, fixed). Doc PASS in none, inspector and 2d. Examples PASS: `grass` (with its U10 phase), `material_lab`, `particle_curves`, `vfx_inspector`, `graph_editor`, `graph_basics` (inspector), `material2d`, `sprite_game`, `neon_2d` (2d), `material2d` and `vfx_inspector` (inspector-2d), and all 37 of none. The first 2d test run FAILED once on `the_textures_page_goldens` (the atlas count and the image index in the crop differ with `2d`); fixed in the test, then the full 2d step passed. No flake.
+
+### What remains
+
+Beads (label `ux`): az1.113 (Textures compare, thumbnails, histogram), az1.114 (pixel card entity and fragment stack), az1.115 (bevy_dev_tools legends, stage legend), az1.116 (eyedropper polish), az1.117 (drag-to-assign polish, 2D users), prism-6r6 (debug views and Standard materials), prism-55m (reload signal: no-op graph edits, double report), prism-v63 (badge and warnings), prism-64y (rollback echo corner).
+
