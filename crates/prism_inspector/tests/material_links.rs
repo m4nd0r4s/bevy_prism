@@ -65,11 +65,15 @@ fn spawn_user(ui: &mut UiDriver, name: &str, at: Vec3) -> Entity {
     .id()
 }
 
-/// Where the middle of `e` is on the screen (logical px of the target), from the scene camera.
+/// Where the middle of `e` is on the screen (logical px of the target), from the scene camera (the
+/// material preview has a 3D camera of its own, a small image target: it is not the scene).
 fn screen_of(ui: &mut UiDriver, e: Entity) -> Vec2 {
     let w = ui.world_mut();
     let p = w.get::<GlobalTransform>(e).unwrap().translation();
-    let mut q = w.query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>();
+    let mut q = w.query_filtered::<
+        (&Camera, &GlobalTransform),
+        (With<Camera3d>, Without<prism_inspector_core::PreviewEntity>),
+    >();
     let (cam, gt) = q.iter(w).next().expect("a 3D camera");
     cam.world_to_viewport(gt, p).expect("on screen")
 }

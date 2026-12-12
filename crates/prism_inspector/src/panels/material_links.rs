@@ -21,7 +21,7 @@ use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use bevy::ui_widgets::Activate;
-use prism_inspector_core::{InspectorCommand, InspectorModel};
+use prism_inspector_core::{InspectorCommand, InspectorModel, PreviewEntity};
 
 use super::pixel_card::ScenePixelClicked;
 use super::{InspectorUi, Panel};
@@ -372,9 +372,13 @@ pub(crate) fn sync(
 
 // ---- the scene -------------------------------------------------------------------------------
 
-/// The 3D cameras that draw, the one on top first.
+/// The 3D cameras of the scene that draw, the one on top first. The material preview's camera
+/// (a 94 px image target) is not the scene: a point projected through it is not a scene pixel.
 fn cameras(world: &mut World) -> Vec<(Entity, Camera, GlobalTransform)> {
-    let mut q = world.query_filtered::<(Entity, &Camera, &GlobalTransform), With<Camera3d>>();
+    let mut q = world.query_filtered::<
+        (Entity, &Camera, &GlobalTransform),
+        (With<Camera3d>, Without<PreviewEntity>),
+    >();
     let mut v: Vec<_> = q
         .iter(world)
         .filter(|(_, c, _)| c.is_active)
