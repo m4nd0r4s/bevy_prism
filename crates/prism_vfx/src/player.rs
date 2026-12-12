@@ -701,8 +701,15 @@ impl Runtimes {
 }
 
 pub(crate) fn build(app: &mut App) {
+    if !app.is_plugin_added::<prism_asset::PrismReloadPlugin>() {
+        app.add_plugins(prism_asset::PrismReloadPlugin);
+    }
     app.init_asset::<EmitterSet>()
         .init_asset::<Vfx>()
+        .add_systems(
+            PostUpdate,
+            report_vfx_reloads.after(bevy::asset::AssetEventSystems),
+        )
         .init_resource::<Runtimes>()
         .init_resource::<VfxQuality>()
         .configure_sets(
@@ -722,6 +729,28 @@ pub(crate) fn build(app: &mut App) {
             PreUpdate,
             sync_emitter_quality.before(ParticleSystems::Tick),
         );
+}
+
+/// A `.vfx.ron` that was read again and replaced is a [`PrismAssetReloaded`] (a failed reload comes
+/// from the asset server's failed-load message, in `prism_asset`).
+fn report_vfx_reloads(
+    mut events: MessageReader<AssetEvent<Vfx>>,
+    server: Option<Res<AssetServer>>,
+    mut out: MessageWriter<prism_asset::PrismAssetReloaded>,
+) {
+    let Some(server) = server else {
+        return;
+    };
+    for e in events.read() {
+        if let AssetEvent::Modified { id } = e
+            && let Some(path) = server.get_path(*id)
+        {
+            out.write(prism_asset::PrismAssetReloaded::ok(
+                path.path().to_string_lossy().replace('\\', "/"),
+                prism_asset::PrismAssetKind::Vfx,
+            ));
+        }
+    }
 }
 
 /// `VfxQuality::budget_scale` sizes an arena when its type is created, and an arena cannot grow or

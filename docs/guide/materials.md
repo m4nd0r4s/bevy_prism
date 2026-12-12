@@ -422,6 +422,40 @@ BEVY_ASSET_ROOT=$PWD/crates/bevy_prism cargo run -p bevy_prism --example rock --
 
 On macOS the swap is synchronous: it costs a hitch in the frame, never a frame without drawing. On Linux and Windows the new pipeline compiles in the background and the material may disappear for a few frames (validated before v1, prism-blr.6).
 
+### Knowing that a reload happened: `PrismAssetReloaded`
+
+Bevy tells you an asset changed; it does not say that a Prism material, shader, VFX or graph was
+**reloaded**, or that the reload failed. `prism_asset::PrismAssetReloaded` is one message per reload
+with the path, the kind and the outcome. It is sent by the asset crates themselves, so a game
+**without the inspector** gets it (a launcher or an editor can confirm "the game reloaded it").
+
+| `kind` | Files | When the message is sent |
+|---|---|---|
+| `SurfaceMaterial` | `.mat.ron` | the file was read again and the material replaced |
+| `Shader` | `.wesl` | the shader gate accepted the new text (`Ok`) or rolled it back (`Err`, the last good version is kept) |
+| `Vfx` | `.vfx.ron` | the effect was read again and replaced |
+| `Graph` | `.pgraph`, as a shader or as a material | the generated shader changed and the gate decided, or the material was replaced |
+
+A reload that fails (the RON does not parse, the graph does not compile, the shader does not pass
+the gate) is the same message with `result: Err(first line of the diagnostic)`.
+
+```rust
+fn confirm(mut reloads: MessageReader<PrismAssetReloaded>) {
+    for r in reloads.read() {
+        match &r.result {
+            Ok(()) => info!("{:?} `{}` reloaded", r.kind, r.path),
+            Err(e) => warn!("{:?} `{}` did not reload: {e}", r.kind, r.path),
+        }
+    }
+}
+```
+
+Notes: the first load of an asset is not a reload (a first load that fails is reported); the echo of
+`save_material`'s own write is a reload and is reported; a graph edit that leaves the generated WESL
+unchanged (a moved node) reloads nothing and sends nothing; a graph that is both a typed material's
+shader and a dynamic material is reported once per asset it reloads. The inspector's Problems page
+uses the same message to clear an error once its file reloads cleanly.
+
 ### Pipeline pre-warm
 
 The first frame in which a material (or a variant) appears compiles its pipelines: on the Mac, a hitch. To remove the hitch, record the specializations once and replay them on the next run:

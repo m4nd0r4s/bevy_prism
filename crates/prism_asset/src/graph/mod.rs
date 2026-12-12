@@ -100,6 +100,7 @@ impl Plugin for PgraphPlugin {
         app.world_mut()
             .get_resource_or_init::<GeneratedShaders>()
             .flag_extension("pgraph");
+        crate::reload::ensure_plugin(app);
         app.init_resource::<GraphDiagnostics>()
             .init_resource::<GraphHosts>()
             .init_resource::<NodeLibrarySettings>()

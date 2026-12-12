@@ -63,6 +63,7 @@ pub mod kernel_preset;
 pub mod loader;
 pub mod pipelines_file;
 pub mod registry;
+pub mod reload;
 pub mod ron_doc;
 pub mod save;
 pub mod value;
@@ -96,6 +97,7 @@ pub use registry::{
     MaterialSwaps, SurfaceMaterialAssetExt, SurfaceMaterialRegistry, is_2d_material,
     material_users, strong_handle, swap_mesh_material,
 };
+pub use reload::{PrismAssetKind, PrismAssetReloaded, PrismReloadPlugin};
 pub use ron_doc::MatDocEdit;
 pub use save::{
     MatSaveStore, MatStore, SaveReport, save_material, save_material_as, unsaved_fields,

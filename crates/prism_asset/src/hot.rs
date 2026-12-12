@@ -68,6 +68,7 @@ pub struct MatHotReloadPlugin;
 
 impl Plugin for MatHotReloadPlugin {
     fn build(&self, app: &mut App) {
+        crate::reload::ensure_plugin(app);
         app.init_resource::<HotReloadSettings>()
             .init_resource::<HotReloadStats>()
             .init_resource::<SavedHashes>()
@@ -285,6 +286,9 @@ fn ignore_own_saves(world: &mut World) {
                 .is_some()
             {
                 world.write_message(MaterialReloaded(*id));
+                if let Some(kind) = crate::PrismAssetKind::of_path(&key) {
+                    world.write_message(crate::PrismAssetReloaded::ok(key, kind));
+                }
             }
         }
     }

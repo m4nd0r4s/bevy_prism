@@ -584,4 +584,53 @@ fn a_layout_that_shrinks_on_a_file_reload_never_draws_with_the_old_module() {
 }
 
 #[allow(dead_code)]
+/// The reload signal (prism-az1.127) for a graph: a compile error is one `Err`, the fix is one
+/// `Ok`, both for the `.pgraph`; a moved node (no new shader text) reloads nothing and says
+/// nothing.
+#[test]
+fn a_graph_reload_sends_one_message_ok_or_error() {
+    use prism_asset::{PrismAssetKind, PrismAssetReloaded};
+    #[derive(Resource, Default)]
+    struct Signals(Vec<PrismAssetReloaded>);
+    let Some((mut gpu, fs, s, _before)) = typed("hot_signal") else {
+        return;
+    };
+    gpu.app().init_resource::<Signals>().add_systems(
+        Last,
+        |mut r: MessageReader<PrismAssetReloaded>, mut o: ResMut<Signals>| {
+            o.0.extend(r.read().cloned());
+        },
+    );
+    let take =
+        |gpu: &mut GpuTestContext| std::mem::take(&mut gpu.world_mut().resource_mut::<Signals>().0);
+    let good = fs.read(HOST).unwrap();
+    let bad = good.replace("roughness: Const(0.6)", "roughness: From(\"tint\")");
+    fs.modify(HOST, &bad);
+    gpu.update_until("the error message", 300, |w| {
+        !w.resource::<Signals>().0.is_empty()
+    });
+    gpu.update_n(10);
+    let got = take(&mut gpu);
+    assert_eq!(got.len(), 1, "{got:#?}");
+    assert_eq!(
+        (got[0].path.as_str(), got[0].kind),
+        (HOST, PrismAssetKind::Graph)
+    );
+    assert!(got[0].result.is_err(), "{got:#?}");
+    fs.modify(
+        HOST,
+        &good.replace("roughness: Const(0.6)", "roughness: Const(0.15)"),
+    );
+    gpu.update_until("the ok message", 300, |w| {
+        !w.resource::<Signals>().0.is_empty()
+    });
+    gpu.update_n(10);
+    let got = take(&mut gpu);
+    assert_eq!(
+        got,
+        vec![PrismAssetReloaded::ok(HOST, PrismAssetKind::Graph)]
+    );
+    gpu.preview_end(s);
+}
+
 fn _keep(_: ShaderGateSystems, _: Tolerance) {}
