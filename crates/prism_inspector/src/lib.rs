@@ -22,6 +22,7 @@ pub mod debug_ui;
 pub mod fonts;
 pub mod gallery;
 pub mod gallery_kit;
+pub mod mount;
 pub mod overlay;
 pub mod panels;
 pub mod shell;

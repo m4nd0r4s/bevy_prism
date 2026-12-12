@@ -115,23 +115,29 @@ pub(crate) fn drive(world: &mut World) {
         }
     }
     if hooks {
-        let (body, on_ready) = {
-            let reg = world.resource::<PageRegistry>();
-            let spec = reg.spec(wanted);
-            let build = spec.and_then(|s| match &s.body {
-                PageBody::Custom(f) => Some(f.clone()),
-                PageBody::ListDetails(_) => None,
-            });
-            (build, spec.and_then(|s| s.on_ready))
-        };
-        if let Some(build) = body
-            && let Some(page) = world.resource::<InspectorUi>().pages.get(&wanted).copied()
-        {
-            build(world, page.body);
-        }
-        if let Some(f) = on_ready {
-            f(world);
-        }
+        run_ready_hooks(world, wanted);
+    }
+}
+
+/// What a page that just became ready runs: a host page's body function (with its container) and
+/// the panel's `on_ready`. Shared by the shell's `drive` and by [`crate::mount::mount_panel`].
+pub(crate) fn run_ready_hooks(world: &mut World, wanted: Panel) {
+    let (body, on_ready) = {
+        let reg = world.resource::<PageRegistry>();
+        let spec = reg.spec(wanted);
+        let build = spec.and_then(|s| match &s.body {
+            PageBody::Custom(f) => Some(f.clone()),
+            PageBody::ListDetails(_) => None,
+        });
+        (build, spec.and_then(|s| s.on_ready))
+    };
+    if let Some(build) = body
+        && let Some(page) = world.resource::<InspectorUi>().pages.get(&wanted).copied()
+    {
+        build(world, page.body);
+    }
+    if let Some(f) = on_ready {
+        f(world);
     }
 }
 

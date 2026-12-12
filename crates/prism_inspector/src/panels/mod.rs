@@ -161,6 +161,9 @@ pub struct InspectorUi {
     /// Buffer whose read (`ReadBuffer`) was requested by the Buffers panel, with the detail built;
     /// `None` with the panel hidden (prism-0cz.29).
     pub(crate) buffer_read: Option<AssetId<ShaderBuffer>>,
+    /// A panel was mounted into a host-made node ([`crate::mount`]): the panels' systems run
+    /// without the shell.
+    pub(crate) hosted: bool,
 }
 
 impl InspectorUi {
@@ -427,6 +430,11 @@ fn on_item_picked(
     }
 }
 
+/// Whether the panels' systems have a page to fill: the shell is open, or a host mounted a panel.
+pub(crate) fn panels_active(ui: Res<InspectorUi>) -> bool {
+    ui.open && (ui.ui.is_some() || ui.hosted)
+}
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<InspectorUi>()
         .init_resource::<materials::MaterialsPanel>()
@@ -482,7 +490,7 @@ pub(crate) fn build(app: &mut App) {
                 .in_set(crate::shell::UiSpan::Systems)
                 .after(apply_ui_commands)
                 .after(crate::shell::pages::drive)
-                .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
+                .run_if(panels_active),
         )
         .add_systems(
             Update,
@@ -498,7 +506,7 @@ pub(crate) fn build(app: &mut App) {
                 .in_set(crate::shell::UiSpan::Systems)
                 .after(apply_ui_commands)
                 .after(crate::shell::pages::drive)
-                .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
+                .run_if(panels_active),
         )
         // prism-0cz.29: no buffer read with the Buffers tab hidden (or the inspector closed).
         .add_systems(

@@ -2055,7 +2055,7 @@ pub(crate) fn build(app: &mut App) {
                 .chain()
                 .in_set(crate::shell::UiSpan::Systems)
                 .after(update)
-                .run_if(|ui: Res<InspectorUi>| ui.open && ui.ui.is_some()),
+                .run_if(super::panels_active),
         );
 }
 
