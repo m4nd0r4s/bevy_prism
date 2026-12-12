@@ -366,6 +366,25 @@ fn the_textures_page_goldens() {
         .resource_mut::<TexturesPanel>()
         .view_mut(id)
         .pinned = None;
+    // "Font atlases N" counts the atlases of the app, which depend on the features and on what
+    // text was drawn: not part of the picture.
+    let chip = ui.find("textures.atlases");
+    ui.world_mut()
+        .entity_mut(chip)
+        .get_mut::<Node>()
+        .expect("a node")
+        .display = Display::None;
+    // The asset index in "Image#10" depends on the features too.
+    {
+        let w = ui.world_mut();
+        let mut q = w.query::<&mut Text>();
+        for mut t in q.iter_mut(w) {
+            if t.0.starts_with("Image#") {
+                t.0 = "Image#10".into();
+            }
+        }
+    }
+    ui.wait_frames(2);
     ui.golden(
         "textures_comfortable_card",
         Crop::Id("textures.card", 2.0),
