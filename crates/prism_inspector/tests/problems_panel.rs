@@ -300,3 +300,85 @@ fn the_problems_page_goldens() {
         tol,
     );
 }
+
+/// What the Problems tab's badge shows: its count, or nothing.
+fn problems_badge(ui: &mut UiDriver) -> Option<String> {
+    use prism_inspector::shell::Group;
+    use prism_inspector::shell::strip::{ShellTab, TabParts};
+    let w = ui.world_mut();
+    let tab = w
+        .query::<(Entity, &ShellTab)>()
+        .iter(w)
+        .find(|(_, t)| t.0 == Group::Problems)
+        .map(|(e, _)| e)?;
+    let parts = *w.get::<TabParts>(tab)?;
+    (w.get::<Node>(parts.badge)?.display != Display::None)
+        .then(|| w.get::<Text>(parts.badge).map(|t| t.0.clone()))
+        .flatten()
+}
+
+/// prism-az1.129: a host clears only the entries it owns; Problems and the tab badge follow. A
+/// Prism shader error survives the host's clear, and it goes when its file reloads cleanly
+/// (prism-az1.126).
+#[test]
+fn a_host_clears_its_own_entries_and_problems_and_the_badge_follow() {
+    use prism_asset::{PrismAssetKind, PrismAssetReloaded};
+    let Some(mut ui) = rig("problems_host_clear") else {
+        return;
+    };
+    push_errors(&mut ui);
+    {
+        let mut log = ui.world_mut().resource_mut::<ErrorLog>();
+        log.push(ErrorEntry::host("studio", "build failed: 3 errors"));
+        log.push_with(
+            ErrorEntry::host("studio", "deprecated field `foo`"),
+            prism_inspector_core::ErrorSeverity::Warning,
+        );
+    }
+    ui.wait_frames(8);
+    assert_eq!(problems_badge(&mut ui).as_deref(), Some("6"));
+    let rows = ui.world().resource::<ProblemsPanel>().rows.clone();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(
+        rows.iter().filter(|r| !r.is_error()).count(),
+        1,
+        "the warning"
+    );
+    // The host clears its entries: Prism's four stay.
+    let n = ui
+        .world_mut()
+        .resource_mut::<ErrorLog>()
+        .remove_by_owner("studio");
+    assert_eq!(n, 2);
+    ui.wait_frames(8);
+    assert_eq!(ui.world().resource::<ProblemsPanel>().rows.len(), 4);
+    assert_eq!(problems_badge(&mut ui).as_deref(), Some("4"));
+    let shader_errors = |ui: &UiDriver| {
+        ui.world()
+            .resource::<ErrorLog>()
+            .entries()
+            .iter()
+            .filter(|e| e.source == ErrorSource::Shader)
+            .count()
+    };
+    assert_eq!(
+        shader_errors(&ui),
+        2,
+        "a Prism shader error survives a host clear"
+    );
+    // The shader file reloads cleanly: its errors are fixed.
+    ui.world_mut().write_message(PrismAssetReloaded::ok(
+        "materials/rock.wesl",
+        PrismAssetKind::Shader,
+    ));
+    ui.wait_frames(8);
+    assert_eq!(shader_errors(&ui), 0);
+    assert_eq!(ui.world().resource::<ProblemsPanel>().rows.len(), 2);
+    assert_eq!(problems_badge(&mut ui).as_deref(), Some("2"));
+    // The rest goes: the page is empty and the badge is gone.
+    ui.world_mut().resource_mut::<ErrorLog>().clear();
+    ui.wait_frames(8);
+    assert_eq!(problems_badge(&mut ui), None);
+    let w = ui.world_mut();
+    assert_eq!(w.query::<&PageEmpty>().iter(w).count(), 1);
+}

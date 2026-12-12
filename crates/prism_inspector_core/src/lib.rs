@@ -60,7 +60,7 @@ use prism_debug::{DebugReports, NanReport, PixelReport, ThreadReport};
 pub use command::{
     CommandOutcome, ExternalEditor, InspectorCommand, InspectorPaused, editor_command, set_field,
 };
-pub use errors::{ErrorLog, owner_of_label};
+pub use errors::{ErrorKey, ErrorLog, Severity as ErrorSeverity, owner_of_label};
 pub use graph::{GraphEditor, NodesPanelCommand};
 pub use history::{HISTORY_LIMIT, History};
 pub use model::*;
@@ -105,6 +105,8 @@ pub struct InspectorModel {
     pub graph: GraphSnapshot,
     /// Errors (copy of the [`ErrorLog`]).
     pub errors: Vec<ErrorEntry>,
+    /// The severity of each of [`errors`](Self::errors), in the same order.
+    pub error_severities: Vec<prism_nodes::Severity>,
     /// `FrameCount` of the last update.
     pub frame: u32,
     /// Grows on every update.
@@ -248,6 +250,7 @@ impl Plugin for InspectorCorePlugin {
             .init_resource::<ErrorLog>()
             .init_resource::<prism_compute::PrismTimingSettings>()
             .add_message::<InspectorCommand>()
+            .add_message::<prism_asset::PrismAssetReloaded>()
             .configure_sets(Update, InspectorSystems::Commands)
             .configure_sets(Last, InspectorSystems::Refresh)
             .add_systems(

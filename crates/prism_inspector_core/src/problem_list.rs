@@ -125,12 +125,22 @@ impl Row {
 /// The rows of the collected errors and the graph's problems: errors before warnings, then the
 /// newest first within an origin.
 pub fn rows(errors: &[ErrorEntry], graph: &[Problem]) -> Vec<Row> {
+    rows_with_severity(errors, &[], graph)
+}
+
+/// [`rows`] with the severity of each collected error (`severities[i]` is that of `errors[i]`;
+/// an error without one is an error). A host's warning is a warning row.
+pub fn rows_with_severity(
+    errors: &[ErrorEntry],
+    severities: &[Severity],
+    graph: &[Problem],
+) -> Vec<Row> {
     let mut out: Vec<Row> = Vec::with_capacity(errors.len() + graph.len());
     for (i, e) in errors.iter().enumerate() {
         out.push(Row {
             key: RowKey::Error(i),
             origin: Origin::of_error(e.source),
-            severity: Severity::Error,
+            severity: severities.get(i).copied().unwrap_or(Severity::Error),
             owner: e.owner.clone(),
             message: e.message.clone(),
             detail: e.detail.clone(),

@@ -746,6 +746,20 @@ fn bump(inspector: Inspector, mut out: MessageWriter<InspectorCommand>) {
 - Commands are applied in `Update`. Swapping an entity's material (`AssignMaterial`) also happens there, before Bevy decides on specialization (prism-sjr.24). From another schedule, use `MaterialSwaps::queue`.
 - `ReadBuffer { buffer, rows }` reads only a range of elements and keeps reading every frame (`StopReadBuffer` stops it). `layout::format_field` formats a field.
 - Errors live in the `ErrorLog`, which is collected even with the inspector closed.
+- **Owners and clearing.** Every entry has an `owner`: Prism's subsystems spell it as Problems shows it (`material rock`, `shader materials/rock.wesl`, `kernel cull`, `job grass_cull`, `post bloom`, `no owner`); a host uses a string id of its own (`ErrorEntry::host("studio", "build failed")`). A host clears only what it owns, and Problems and the tab badge follow on the next refresh:
+
+  ```rust
+  fn on_build_done(mut log: ResMut<ErrorLog>) {
+      log.remove_by_owner("studio");                       // all of the host's entries
+      log.remove_where("studio", ErrorSeverity::Warning);  // only its warnings
+      let key = ErrorEntry::host("studio", "build failed").key();
+      log.resolve(&key);                                   // one entry, by (source, owner, message)
+      log.push_with(ErrorEntry::host("studio", "deprecated field"), ErrorSeverity::Warning);
+  }
+  ```
+
+  `remove_by_source(ErrorSource)` removes a whole source; `clear()` still forgets everything. A Prism entry (a shader error of `material rock`) survives a host's `remove_by_owner("studio")`.
+- **Fixed means gone.** Prism removes its own entries when the cause is fixed: a shader or asset error when `PrismAssetReloaded` says its file reloaded cleanly (see the reload signal in `docs/guide/materials.md`), and a pipeline error when every pipeline of its owner is ready again (for example the "shader not loaded" a pipeline reports while its shader is still loading).
 
 ## 5. Check script (`PRISM_INSPECTOR_CHECK`)
 

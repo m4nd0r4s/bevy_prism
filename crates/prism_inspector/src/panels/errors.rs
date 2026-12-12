@@ -366,7 +366,8 @@ pub(crate) fn update(
         }
         panel.graph_key = Some(graph_key);
     }
-    let rows = problem_list::rows(&model.errors, &panel.graph);
+    let rows =
+        problem_list::rows_with_severity(&model.errors, &model.error_severities, &panel.graph);
     // A toast's *Open*, a palette entry or a script chose an error: that is the selection.
     if ui.error != panel.last_error {
         panel.last_error = ui.error;

@@ -578,6 +578,62 @@ fn inspector_core_shader_error() {
     assert!(e.location().unwrap().starts_with("materials/rock.wesl:"));
 }
 
+/// prism-az1.126: break the shader, fix it, and the error is gone from the model (so Problems is
+/// empty and the tab badge, which counts the model's errors, is gone). Once with a fix that
+/// differs from the last good source and once with the exact old text put back (an undo), which
+/// the gate treats as no change at all.
+#[test]
+fn inspector_core_shader_error_is_resolved_when_the_shader_compiles_again() {
+    let Some((mut gpu, fs)) = setup("inspector_core_shader_error_resolved") else {
+        return;
+    };
+    let h = load::<Rock>(&mut gpu, "materials/rock.mat.ron");
+    let session = gpu.preview_begin(
+        PreviewScene::Sphere,
+        &PreviewSettings::default(),
+        move |w, an| {
+            w.spawn((
+                Mesh3d(an.sphere.clone()),
+                MeshMaterial3d(h.clone()),
+                an.transforms[0],
+            ));
+        },
+    );
+    let _ = gpu.preview_capture(&session);
+    let good = fs.read("materials/rock.wesl").unwrap();
+    let bad = good.replace("s.roughness = 0.6;", "s.roughness = unknown_roughness;");
+    for fix in [
+        good.replace("s.roughness = 0.6;", "s.roughness = 0.3;"),
+        good.clone(),
+    ] {
+        assert!(model(&mut gpu).errors.is_empty());
+        fs.modify("materials/rock.wesl", &bad);
+        gpu.update_until("the shader error", 300, |w| {
+            refresh_now(w);
+            !w.resource::<InspectorModel>().errors.is_empty()
+        });
+        gpu.update_n(15);
+        assert_eq!(
+            model(&mut gpu).errors.len(),
+            1,
+            "{:?}",
+            model(&mut gpu).errors
+        );
+        fs.modify("materials/rock.wesl", &fix);
+        gpu.update_until("the error to be resolved", 300, |w| {
+            refresh_now(w);
+            w.resource::<InspectorModel>().errors.is_empty()
+        });
+        gpu.update_n(15);
+        assert!(
+            model(&mut gpu).errors.is_empty(),
+            "{:?}",
+            model(&mut gpu).errors
+        );
+    }
+    gpu.preview_end(session);
+}
+
 /// Textures: a font atlas page is flagged (`font_atlas`); a render target does not claim a
 /// CPU copy (it is only the initial fill) and its `ReadTexel` is "GPU only"; a plain image
 /// reads the texel from the CPU.

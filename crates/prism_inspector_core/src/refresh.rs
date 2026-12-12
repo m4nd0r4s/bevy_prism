@@ -34,9 +34,9 @@ pub(crate) fn refresh(world: &mut World) {
     let jobs = jobs(world, &mut state);
     let buffers = buffers(world, &state);
     let textures = textures(world);
-    let errors = world
+    let (errors, error_severities) = world
         .get_resource::<crate::ErrorLog>()
-        .map(|l| l.entries().to_vec())
+        .map(|l| (l.entries().to_vec(), l.severities().to_vec()))
         .unwrap_or_default();
     world.insert_resource(state);
     let mut model = world.resource_mut::<InspectorModel>();
@@ -46,6 +46,7 @@ pub(crate) fn refresh(world: &mut World) {
     model.textures = textures;
     model.graph = graph;
     model.errors = errors;
+    model.error_severities = error_severities;
     model.frame = frame;
     model.generation += 1;
 }
