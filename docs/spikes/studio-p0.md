@@ -91,10 +91,10 @@ real change):
 
 ## Notes for P1 to P6
 
-* **P1 (kit extraction, M).** Nothing here blocks it. This spike found no widget importing
-  `crate::shell` except the toast placement (`ToastAnchor`, already in `widgets::kit`) and
-  `shell::notify`. Confirm with a grep when starting; popover anchoring to a host rect is the new
-  piece.
+* **P1 (kit extraction, M).** Nothing here blocks it. A grep of `widgets`, `theme` and `fonts` finds
+  one `crate::shell` reference (`widgets/kit/mod.rs`: the kit's systems sit in `UiSpan::Systems`,
+  a set the shell configures; the kit needs its own set). Toast placement is already the kit's
+  `ToastAnchor`. Popover anchoring to a host rect is the new piece.
 * **P2 (contract, L).** `mount_panel` is the seed of `PanelCtx.root` plus the `Show`/`Resized`
   messages. The contract needs: `InspectorEnabled` as a count, a real "visible pages" set instead
   of `InspectorUi.panel` and `hosted`, `PanelMsg::Show/Hide` mapping to `mount`/`unmount` (with the
