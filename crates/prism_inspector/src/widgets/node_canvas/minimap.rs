@@ -292,6 +292,17 @@ fn rect_list(
     out
 }
 
+/// wgpu rejects a zero-size storage binding (a canvas whose boxes went while the minimap was
+/// still shown, e.g. a closed session), so an empty list keeps one unused entry: the uniform's
+/// count stays 0 and the shader reads none of it.
+fn non_empty(list: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    if list.is_empty() {
+        vec![[0.0; 4]; 2]
+    } else {
+        list
+    }
+}
+
 /// Keeps the minimap in step with the canvas: shown when the graph does not fit (or always),
 /// its buffer rewritten when the layout changes, its viewport rectangle on every pan.
 pub(crate) fn sync_minimap(
@@ -381,6 +392,7 @@ pub(crate) fn sync_minimap(
             };
             c.sync.minimap.rects = list.len() / 2;
             c.sync.minimap.writes += 1;
+            let list = non_empty(list);
             match c.sync.minimap.buffer.clone() {
                 Some(h) => {
                     if let Some(mut b) = buffers.get_mut(&h) {
@@ -428,5 +440,17 @@ pub(crate) fn sync_minimap(
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::non_empty;
+
+    #[test]
+    fn an_empty_rect_list_never_makes_a_zero_size_buffer() {
+        assert_eq!(non_empty(Vec::new()).len(), 2);
+        let one = vec![[1.0; 4], [2.0; 4]];
+        assert_eq!(non_empty(one.clone()), one);
     }
 }
